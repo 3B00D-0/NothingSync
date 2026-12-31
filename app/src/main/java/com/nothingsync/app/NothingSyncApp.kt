@@ -40,9 +40,10 @@ class NothingSyncApp : Application() {
         TorchSyncService.ensureNotificationChannel(this)
         com.nothingsync.app.service.ListenerGuardianJobService.schedule(this)
 
-        // Pre-warm active call & notification timelines into RAM cache so incoming calls start in < 1ms
+        // Pre-warm active call & notification timelines into RAM cache and reclaim any installed update APKs
         Thread {
             try {
+                com.nothingsync.app.util.UpdateManager.cleanupStaleUpdateFiles(this)
                 val sens = preferencesStore.getSensitivity()
                 flashSyncEngine.loadCachedTimelineFast(preferencesStore.getSelectedCallToneId(), sens)
                 flashSyncEngine.loadCachedTimelineFast(preferencesStore.getSelectedNotifToneId(), sens)

@@ -200,10 +200,58 @@ object UpdateManager {
                 }
                 onProgress(1f, finalFile.length() / (1024f * 1024f), maxOf(totalMb, finalFile.length() / (1024f * 1024f)))
                 finalFile
+            } catch (e: Exception) {
+                try { tempFile.delete() } catch (_: Exception) {}
+                throw e
             } finally {
                 conn.disconnect()
             }
         }
+    }
+
+    /**
+     * Automatically reclaims disk space by deleting already-installed update APKs, stale APKs
+     * (> 24h old), and leftover `.part` temp files from `cacheDir/updates/`.
+     * Called right after `ACTION_MY_PACKAGE_REPLACED` and on app startup.
+     */
+    fun cleanupStaleUpdateFiles(
+        context: Context,
+        forceDeleteAll: Boolean = false,
+        currentVersionName: String = BuildConfig.VERSION_NAME
+    ): Int {
+        val updatesDir = File(context.cacheDir, "updates")
+        if (!updatesDir.exists()) return 0
+        val nowMs = System.currentTimeMillis()
+        var deletedCount = 0
+        updatesDir.listFiles()?.forEach { file ->
+            if (!file.isFile) return@forEach
+            val shouldDelete = forceDeleteAll || shouldDeleteCachedUpdateFile(
+                fileName = file.name,
+                lastModifiedMs = file.lastModified(),
+                nowMs = nowMs,
+                currentVersionName = currentVersionName
+            )
+            if (shouldDelete && file.delete()) {
+                deletedCount++
+            }
+        }
+        return deletedCount
+    }
+
+    internal fun shouldDeleteCachedUpdateFile(
+        fileName: String,
+        lastModifiedMs: Long,
+        nowMs: Long,
+        currentVersionName: String
+    ): Boolean {
+        if (fileName.endsWith(".part", ignoreCase = true)) return true
+        if (!fileName.endsWith(".apk", ignoreCase = true)) return true
+        val maxAgeMs = 24L * 60L * 60L * 1000L
+        if (nowMs - lastModifiedMs >= maxAgeMs) return true
+        val versionMatch = Regex("""v?(\d+\.\d+(?:\.\d+)?)""", RegexOption.IGNORE_CASE).find(fileName)
+        val fileVersion = versionMatch?.groupValues?.getOrNull(1) ?: return true
+        // Delete immediately once we are already running this version or newer
+        return compareSemVer(fileVersion, currentVersionName) <= 0
     }
 
     fun launchApkInstaller(context: Context, apkFile: File): InstallLaunchResult {

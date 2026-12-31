@@ -304,6 +304,56 @@ class FlashSyncEngineTest {
         )
     }
 
+    @Test
+    fun updateManager_cleansInstalledAndPartialApksWhileKeepingFreshPendingUpgrade() {
+        val now = 1_700_000_000_000L
+        // Already installed version -> MUST delete immediately
+        assertTrue(
+            com.nothingsync.app.util.UpdateManager.shouldDeleteCachedUpdateFile(
+                fileName = "NothingSync-v1.2.1-OppoF11.apk",
+                lastModifiedMs = now - 60_000L,
+                nowMs = now,
+                currentVersionName = "1.2.1"
+            )
+        )
+        // Older version -> MUST delete immediately
+        assertTrue(
+            com.nothingsync.app.util.UpdateManager.shouldDeleteCachedUpdateFile(
+                fileName = "NothingSync-v1.2.0-Universal.apk",
+                lastModifiedMs = now - 60_000L,
+                nowMs = now,
+                currentVersionName = "1.2.1"
+            )
+        )
+        // Interrupted .part download -> MUST delete immediately
+        assertTrue(
+            com.nothingsync.app.util.UpdateManager.shouldDeleteCachedUpdateFile(
+                fileName = "NothingSync-v1.3.0-Universal.apk.part",
+                lastModifiedMs = now - 60_000L,
+                nowMs = now,
+                currentVersionName = "1.2.1"
+            )
+        )
+        // Freshly downloaded newer pending upgrade (< 24h) -> keep until user finishes installing
+        assertFalse(
+            com.nothingsync.app.util.UpdateManager.shouldDeleteCachedUpdateFile(
+                fileName = "NothingSync-v1.3.0-OppoF11.apk",
+                lastModifiedMs = now - 60_000L,
+                nowMs = now,
+                currentVersionName = "1.2.1"
+            )
+        )
+        // Pending upgrade abandoned > 24h -> reclaim disk space
+        assertTrue(
+            com.nothingsync.app.util.UpdateManager.shouldDeleteCachedUpdateFile(
+                fileName = "NothingSync-v1.3.0-OppoF11.apk",
+                lastModifiedMs = now - 25L * 60L * 60L * 1000L,
+                nowMs = now,
+                currentVersionName = "1.2.1"
+            )
+        )
+    }
+
     private fun compressToNothingAuthorTag(csv: String): String {
         val input = csv.toByteArray(Charsets.UTF_8)
         val deflater = Deflater()

@@ -23,9 +23,14 @@ class SurvivalBootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
         val action = intent?.action ?: return
         when (action) {
+            Intent.ACTION_MY_PACKAGE_REPLACED -> {
+                // Immediately reclaim ~27MB by deleting the update APK right after Android installs it
+                com.nothingsync.app.util.UpdateManager.cleanupStaleUpdateFiles(context, forceDeleteAll = true)
+                ListenerGuardianJobService.schedule(context)
+                tryRebindNotificationListener(context)
+            }
             Intent.ACTION_BOOT_COMPLETED,
             Intent.ACTION_LOCKED_BOOT_COMPLETED,
-            Intent.ACTION_MY_PACKAGE_REPLACED,
             ACTION_QUICKBOOT_POWERON,
             ACTION_HTC_QUICKBOOT,
             ACTION_REBIND_LISTENER -> {
