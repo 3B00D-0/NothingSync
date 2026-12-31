@@ -145,8 +145,8 @@ Engineered so the rear camera LED on your Oppo F11 stays completely safe:
 
 | Edition | Best For | Target SDK | Direct Download |
 | :--- | :--- | :---: | :--- |
-| 🌍 **Universal (All Android Phones)** | **Samsung, Xiaomi/Redmi/POCO, Pixel, OnePlus, Realme, Vivo, Honor, Motorola, Nothing & Oppo** *(Android 8.0 – 15+)* | `API 34` | **[⬇️ Download NothingSync-v1.2.0-Universal.apk](https://raw.githubusercontent.com/3B00D-0/NothingSync/releases/NothingSync-v1.2.0-Universal.apk)** |
-| 📱 **Oppo F11 Dedicated** | **Oppo F11 / ColorOS 11** *(Android 11 optimized build)* | `API 30` | **[⬇️ Download NothingSync-v1.2.0-OppoF11.apk](https://raw.githubusercontent.com/3B00D-0/NothingSync/releases/NothingSync-v1.2.0-OppoF11.apk)** |
+| 🌍 **Universal (All Android Phones)** | **Samsung, Xiaomi/Redmi/POCO, Pixel, OnePlus, Realme, Vivo, Honor, Motorola, Nothing & Oppo** *(Android 8.0 – 15+)* | `API 34` | **[⬇️ Download NothingSync-v1.2.1-Universal.apk](https://raw.githubusercontent.com/3B00D-0/NothingSync/releases/NothingSync-v1.2.1-Universal.apk)** |
+| 📱 **Oppo F11 Dedicated** | **Oppo F11 / ColorOS 11** *(Android 11 optimized build)* | `API 30` | **[⬇️ Download NothingSync-v1.2.1-OppoF11.apk](https://raw.githubusercontent.com/3B00D-0/NothingSync/releases/NothingSync-v1.2.1-OppoF11.apk)** |
 
 - All releases & changelogs: **[GitHub Releases](https://github.com/3B00D-0/NothingSync/releases/latest)**
 - For all future updates: open **NothingSync → `SETUP` → `APP UPDATE`** and tap **`CHECK` / `UPDATE`**. Updates install **in-place** without uninstalling or wiping your settings.

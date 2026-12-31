@@ -289,7 +289,7 @@ fun RingtonesScreen(
                 DotMatrixDivider()
                 Spacer(modifier = Modifier.height(10.dp))
 
-                // Real Incoming Call Delay Calibration (Preview runs 0ms live; real calls have ColorOS dialer audio latency)
+                // Bidirectional Real Incoming Call Sync Calibration (-1500ms Earlier .. +1500ms Later)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -297,7 +297,7 @@ fun RingtonesScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "INCOMING CALL DELAY",
+                            text = "CALL SYNC TIMING",
                             fontFamily = FontFamily.Monospace,
                             fontWeight = FontWeight.Bold,
                             fontSize = 11.sp,
@@ -305,23 +305,28 @@ fun RingtonesScreen(
                             color = NothingColors.TextSecondary
                         )
                         Text(
-                            text = "Preview is 0ms live • Tune delay if flash leads real phone calls",
+                            text = "← Earlier (-ms) if flash lags • Later (+ms) if flash leads →",
                             fontSize = 10.sp,
                             color = NothingColors.TextMuted
                         )
                     }
+                    val offsetLabel = when {
+                        syncOffsetMs > 0 -> "+${syncOffsetMs}MS"
+                        syncOffsetMs < 0 -> "${syncOffsetMs}MS"
+                        else -> "0MS AUTO"
+                    }
                     NothingBadge(
-                        text = "+${syncOffsetMs}MS",
+                        text = offsetLabel,
                         textColor = NothingColors.TextPrimary,
-                        borderColor = NothingColors.BorderStrong,
-                        backgroundColor = NothingColors.Background
+                        borderColor = if (syncOffsetMs != 0) NothingColors.NothingRed else NothingColors.BorderStrong,
+                        backgroundColor = if (syncOffsetMs != 0) NothingColors.NothingRedDim else NothingColors.Background
                     )
                 }
 
                 Slider(
                     value = syncOffsetMs.toFloat(),
                     onValueChange = { raw ->
-                        val snapped = ((raw / 25f).roundToInt() * 25)
+                        val snapped = ((raw / 50f).roundToInt() * 50)
                             .coerceIn(PreferencesStore.MIN_SYNC_OFFSET_MS, PreferencesStore.MAX_SYNC_OFFSET_MS)
                         if (snapped != syncOffsetMs) onSyncOffsetChange(snapped)
                     },
@@ -338,15 +343,14 @@ fun RingtonesScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    OffsetStepChip(label = "-25MS") {
-                        onSyncOffsetChange(syncOffsetMs - 25)
+                    OffsetStepChip(label = "-50MS EARLIER") {
+                        onSyncOffsetChange(syncOffsetMs - 50)
                     }
-                    val recommendedDelay = com.nothingsync.app.util.OppoSetupHelper.detectDeviceProfile().recommendedCallDelayMs
-                    OffsetStepChip(label = "DEFAULT (+${recommendedDelay}MS)") {
-                        onSyncOffsetChange(recommendedDelay)
+                    OffsetStepChip(label = "0MS AUTO") {
+                        onSyncOffsetChange(PreferencesStore.DEFAULT_SYNC_OFFSET_MS)
                     }
-                    OffsetStepChip(label = "+25MS") {
-                        onSyncOffsetChange(syncOffsetMs + 25)
+                    OffsetStepChip(label = "+50MS LATER") {
+                        onSyncOffsetChange(syncOffsetMs + 50)
                     }
                 }
             }

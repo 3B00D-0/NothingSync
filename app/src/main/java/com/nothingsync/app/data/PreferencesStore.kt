@@ -66,11 +66,9 @@ class PreferencesStore(context: Context) {
         _sensitivity.value = sensitivity
     }
 
-    fun getSyncOffsetMs(): Int {
-        val defaultDelay = com.nothingsync.app.util.OppoSetupHelper.detectDeviceProfile().recommendedCallDelayMs
-        return prefs.getInt(KEY_SYNC_OFFSET_MS, defaultDelay)
+    fun getSyncOffsetMs(): Int =
+        prefs.getInt(KEY_SYNC_OFFSET_MS, DEFAULT_SYNC_OFFSET_MS)
             .coerceIn(MIN_SYNC_OFFSET_MS, MAX_SYNC_OFFSET_MS)
-    }
 
     fun setSyncOffsetMs(offsetMs: Int) {
         val clamped = offsetMs.coerceIn(MIN_SYNC_OFFSET_MS, MAX_SYNC_OFFSET_MS)
@@ -167,7 +165,7 @@ class PreferencesStore(context: Context) {
         private const val KEY_CALL_TONE_ID = "selected_call_tone_id"
         private const val KEY_NOTIF_TONE_ID = "selected_notif_tone_id"
         private const val KEY_SENSITIVITY = "sync_sensitivity"
-        private const val KEY_SYNC_OFFSET_MS = "real_call_sync_delay_ms"
+        private const val KEY_SYNC_OFFSET_MS = "call_sync_offset_v2"
         private const val KEY_LAST_TRIGGER_DIAG = "last_trigger_diagnostic"
         private const val KEY_EXCLUDE_FROM_RECENTS = "exclude_from_recents"
         private const val KEY_CALL_SYNC_ENABLED = "call_sync_enabled"
@@ -183,10 +181,15 @@ class PreferencesStore(context: Context) {
         private const val KEY_ENABLED_NOTIF_PACKAGES = "enabled_notif_packages"
         private const val KEY_OPPO_AUTOLAUNCH_CONFIRMED = "oppo_autolaunch_confirmed"
 
-        /** Default 300ms compensates for ColorOS Telecom ringtone audio routing delay on real incoming calls. */
-        const val DEFAULT_SYNC_OFFSET_MS = 300
-        const val MIN_SYNC_OFFSET_MS = 0
-        const val MAX_SYNC_OFFSET_MS = 1200
+        /**
+         * Bidirectional real-call sync timing:
+         * - 0ms: phase-locked to incoming call arrival with automatic startup-latency seek compensation.
+         * - Negative (-25..-1500ms): skips ahead into the timeline (use when flashlight lags behind ringtone).
+         * - Positive (+25..+1500ms): delays start (use when flashlight starts ahead of ringtone).
+         */
+        const val DEFAULT_SYNC_OFFSET_MS = 0
+        const val MIN_SYNC_OFFSET_MS = -1500
+        const val MAX_SYNC_OFFSET_MS = 1500
 
         const val DEFAULT_CALL_TONE_ID = "asset:ringtones/studio_calls/01_nothing_pulse.ogg"
         const val DEFAULT_NOTIF_TONE_ID = "asset:ringtones/studio_notifications/01_crystal_drop.ogg"

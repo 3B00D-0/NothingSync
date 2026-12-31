@@ -146,26 +146,42 @@ class TorchSyncService : Service() {
                 val toneId = app.preferencesStore.getSelectedCallToneId()
                 val sensitivity = app.preferencesStore.getSensitivity()
                 val segments = resolveSegmentsFast(app, toneId, sensitivity)
-
-                // Deterministic real-call sync: subtract service startup & proximity check latency
-                // so flash fires at the exact calibrated millisecond after incoming ring arrival.
-                val targetStartDelayMs = app.preferencesStore.getSyncOffsetMs().toLong()
-                val alreadyElapsed = SystemClock.elapsedRealtime() - ringReceivedElapsed
-                val remainingDelay = targetStartDelayMs - alreadyElapsed
-                if (remainingDelay > 0L) {
-                    delay(remainingDelay)
+                val totalDurationMs = segments.sumOf { it.durationMs }.coerceAtLeast(1L)
+                val segmentEndMs = LongArray(segments.size)
+                var acc = 0L
+                for (i in segments.indices) {
+                    acc += segments[i].durationMs
+                    segmentEndMs[i] = acc
                 }
 
-                app.preferencesStore.recordLastTrigger("Call flash LIVE ($triggerSource)")
+                // Exact phase-locked anchor:
+                // - Negative offset (-25..-1500ms) pulls anchor EARLIER so timeline seeks forward immediately!
+                // - Positive offset (+25..+1500ms) pushes anchor LATER to wait if flash leads ringtone.
+                // - Any OS/service startup latency (wakeMs) is 100% auto-compensated by seeking straight into the live phase!
+                val targetOffsetMs = app.preferencesStore.getSyncOffsetMs().toLong()
+                val cycleAnchorElapsed = ringReceivedElapsed + targetOffsetMs
+                val wakeMs = (SystemClock.elapsedRealtime() - ringReceivedElapsed).coerceAtLeast(0L)
+                val offsetText = if (targetOffsetMs >= 0L) "+${targetOffsetMs}ms" else "${targetOffsetMs}ms"
+                app.preferencesStore.recordLastTrigger("Call LIVE ($triggerSource • wake=${wakeMs}ms • offset=$offsetText)")
 
                 // Dual-SIM safe ringing watchdog: only use TelephonyManager/AudioManager to stop
                 // if the system confirmed RINGING at least once (avoids SIM-2/VoIP false abort at t=0!)
                 var observedSystemRinging = !isVoipCall && isSystemActivelyRinging()
                 val serviceStartMs = SystemClock.elapsedRealtime()
+                var lastRingCheckElapsed = serviceStartMs
+                var currentlyOn = false
+                var lastSwitchElapsed = 0L
+                var continuousOnStart = 0L
+                var breatherUntilElapsed = 0L
+
                 while (isActive && generation == runGeneration.get()) {
-                    val elapsedTotal = SystemClock.elapsedRealtime() - serviceStartMs
+                    val now = SystemClock.elapsedRealtime()
+                    val elapsedTotal = now - serviceStartMs
                     if (elapsedTotal >= MAX_CALL_DURATION_MS) break
-                    if (!isVoipCall) {
+
+                    // Check Telephony/Audio ringing state every 400ms (low overhead, instant OFF on hangup)
+                    if (!isVoipCall && now - lastRingCheckElapsed >= 400L) {
+                        lastRingCheckElapsed = now
                         val ringingNow = isSystemActivelyRinging()
                         if (ringingNow) {
                             observedSystemRinging = true
@@ -174,21 +190,38 @@ class TorchSyncService : Service() {
                         }
                     }
 
-                    runTimelinePass(
-                        torch = torch,
-                        segments = segments,
-                        maxPassDurationMs = MAX_CALL_DURATION_MS - elapsedTotal,
-                        shouldContinue = {
-                            isActive && generation == runGeneration.get()
-                        }
+                    val phaseMs = computePhasePositionMs(
+                        nowElapsed = now,
+                        cycleAnchorElapsed = cycleAnchorElapsed,
+                        totalDurationMs = totalDurationMs
                     )
-
-                    // Brief rhythmic breath before looping if the tone didn't end with OFF
-                    if (isActive && generation == runGeneration.get()) {
-                        torch.setTorch(false)
-                        if (!isVoipCall && observedSystemRinging && !isSystemActivelyRinging()) break
-                        delay(80L)
+                    if (phaseMs < 0L) {
+                        delay(minOf(-phaseMs, 20L))
+                        continue
                     }
+
+                    var desiredOn = lookupStateAt(segments, segmentEndMs, phaseMs)
+
+                    // Hardware duty-cycle thermal breather (> 1.2s continuous ON)
+                    if (now < breatherUntilElapsed) {
+                        desiredOn = false
+                    } else if (currentlyOn && desiredOn && now - continuousOnStart >= MAX_CONTINUOUS_ON_MS) {
+                        desiredOn = false
+                        breatherUntilElapsed = now + 60L
+                    }
+
+                    if (desiredOn != currentlyOn &&
+                        (lastSwitchElapsed == 0L || now - lastSwitchElapsed >= com.nothingsync.app.engine.TimelineNormalizer.MIN_SWITCH_INTERVAL_MS)
+                    ) {
+                        val ok = torch.setTorch(desiredOn)
+                        if (ok || !desiredOn) {
+                            currentlyOn = desiredOn
+                            lastSwitchElapsed = SystemClock.elapsedRealtime()
+                            if (desiredOn) continuousOnStart = lastSwitchElapsed
+                        }
+                    }
+
+                    delay(12L)
                 }
             } finally {
                 // CRITICAL: Guarantee torch ALWAYS turns off on call end, answer, cancel, or error
@@ -496,6 +529,42 @@ class TorchSyncService : Service() {
         private val isCallSyncRunning = AtomicBoolean(false)
 
         fun isCallSyncActive(): Boolean = isCallSyncRunning.get()
+
+        /**
+         * Computes the exact millisecond phase inside a looping call timeline.
+         * - Returns < 0 while waiting for a positive delay offset.
+         * - Automatically seeks forward across service startup latency AND negative skip-ahead
+         *   offsets, wrapping cleanly modulo totalDurationMs with zero drift across loops.
+         */
+        fun computePhasePositionMs(
+            nowElapsed: Long,
+            cycleAnchorElapsed: Long,
+            totalDurationMs: Long
+        ): Long {
+            val delta = nowElapsed - cycleAnchorElapsed
+            if (delta < 0L) return delta
+            val dur = totalDurationMs.coerceAtLeast(1L)
+            return delta % dur
+        }
+
+        fun lookupStateAt(
+            segments: List<FlashSegment>,
+            segmentEndMs: LongArray,
+            positionMs: Long
+        ): Boolean {
+            if (segments.isEmpty()) return false
+            var lo = 0
+            var hi = segmentEndMs.lastIndex
+            while (lo < hi) {
+                val mid = (lo + hi) ushr 1
+                if (positionMs < segmentEndMs[mid]) {
+                    hi = mid
+                } else {
+                    lo = mid + 1
+                }
+            }
+            return segments[lo].on
+        }
 
         fun ensureNotificationChannel(context: Context) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {

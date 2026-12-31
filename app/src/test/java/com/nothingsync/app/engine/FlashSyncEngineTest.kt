@@ -258,6 +258,52 @@ class FlashSyncEngineTest {
         assertFalse(pixel.requiresOemAutoLaunch)
     }
 
+    @Test
+    fun torchSyncPhaseClock_compensatesStartupLatencyAndNegativeSkipAhead() {
+        val ringAt = 10_000L
+        val dur = 5_000L
+
+        // Case 1: 0ms offset, service woke 420ms late -> immediately seeks to 420ms (no lag!)
+        assertEquals(
+            420L,
+            com.nothingsync.app.service.TorchSyncService.computePhasePositionMs(
+                nowElapsed = ringAt + 420L,
+                cycleAnchorElapsed = ringAt + 0L,
+                totalDurationMs = dur
+            )
+        )
+
+        // Case 2: Negative -500ms offset (pull earlier), service woke 200ms after ring -> jumps to 700ms!
+        assertEquals(
+            700L,
+            com.nothingsync.app.service.TorchSyncService.computePhasePositionMs(
+                nowElapsed = ringAt + 200L,
+                cycleAnchorElapsed = ringAt - 500L,
+                totalDurationMs = dur
+            )
+        )
+
+        // Case 3: Positive +300ms offset, service woke at +100ms -> returns -200ms (waits 200ms)
+        assertEquals(
+            -200L,
+            com.nothingsync.app.service.TorchSyncService.computePhasePositionMs(
+                nowElapsed = ringAt + 100L,
+                cycleAnchorElapsed = ringAt + 300L,
+                totalDurationMs = dur
+            )
+        )
+
+        // Case 4: Exact zero-drift wrap on Loop #3 (t = 10_250ms into 5_000ms track -> 250ms)
+        assertEquals(
+            250L,
+            com.nothingsync.app.service.TorchSyncService.computePhasePositionMs(
+                nowElapsed = ringAt + 10_250L,
+                cycleAnchorElapsed = ringAt,
+                totalDurationMs = dur
+            )
+        )
+    }
+
     private fun compressToNothingAuthorTag(csv: String): String {
         val input = csv.toByteArray(Charsets.UTF_8)
         val deflater = Deflater()
