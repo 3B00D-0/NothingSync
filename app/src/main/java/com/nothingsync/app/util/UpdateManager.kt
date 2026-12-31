@@ -78,31 +78,48 @@ object UpdateManager {
                 val tagName = json.optString("tag_name").trim()
                 if (tagName.isBlank()) return@runCatching null
 
-                val assets = json.optJSONArray("assets") ?: return@runCatching null
-                var apkAsset: JSONObject? = null
-                for (i in 0 until assets.length()) {
-                    val item = assets.optJSONObject(i) ?: continue
-                    val name = item.optString("name")
-                    if (name.endsWith(".apk", ignoreCase = true)) {
-                        apkAsset = item
-                        break
-                    }
-                }
-                val asset = apkAsset ?: return@runCatching null
-
                 val remoteVersion = tagName.removePrefix("v").removePrefix("V")
                 if (compareSemVer(remoteVersion, BuildConfig.VERSION_NAME) <= 0) {
                     return@runCatching null
+                }
+
+                val releaseBody = json.optString("body").trim()
+                val assets = json.optJSONArray("assets")
+                var apkAsset: JSONObject? = null
+                if (assets != null) {
+                    for (i in 0 until assets.length()) {
+                        val item = assets.optJSONObject(i) ?: continue
+                        val name = item.optString("name")
+                        if (name.endsWith(".apk", ignoreCase = true)) {
+                            apkAsset = item
+                            break
+                        }
+                    }
+                }
+
+                val downloadUrl: String
+                val fileName: String
+                val sizeBytes: Long
+                if (apkAsset != null) {
+                    downloadUrl = apkAsset.getString("browser_download_url")
+                    fileName = apkAsset.optString("name").ifBlank { "NothingSync-$tagName.apk" }
+                    sizeBytes = apkAsset.optLong("size", 0L)
+                } else {
+                    val bodyApkUrl = extractApkUrlFromBody(releaseBody)
+                        ?: "https://raw.githubusercontent.com/$repoSlug/releases/NothingSync-$tagName.apk"
+                    downloadUrl = bodyApkUrl
+                    fileName = bodyApkUrl.substringAfterLast('/').ifBlank { "NothingSync-$tagName.apk" }
+                    sizeBytes = 0L
                 }
 
                 ReleaseInfo(
                     tagName = tagName,
                     versionName = remoteVersion,
                     title = json.optString("name").ifBlank { "NothingSync $tagName" },
-                    releaseNotes = json.optString("body").trim(),
-                    apkDownloadUrl = asset.getString("browser_download_url"),
-                    apkFileName = asset.optString("name").ifBlank { "NothingSync-$tagName.apk" },
-                    apkSizeBytes = asset.optLong("size", 0L)
+                    releaseNotes = releaseBody,
+                    apkDownloadUrl = downloadUrl,
+                    apkFileName = fileName,
+                    apkSizeBytes = sizeBytes
                 )
             } finally {
                 conn.disconnect()
@@ -211,6 +228,18 @@ object UpdateManager {
         } catch (e: Exception) {
             InstallLaunchResult.Error(e.message ?: "Unable to launch Android installer.")
         }
+    }
+
+    /**
+     * Extracts a trusted GitHub APK download URL from release notes when no binary asset is attached.
+     * Restricts strictly to this repository on github.com / raw.githubusercontent.com.
+     */
+    fun extractApkUrlFromBody(body: String, expectedRepoSlug: String = repoSlug): String? {
+        val pattern = Regex(
+            """https://(?:raw\.githubusercontent\.com|github\.com)/${Regex.escape(expectedRepoSlug)}/[^\s)"'>]+\.apk""",
+            RegexOption.IGNORE_CASE
+        )
+        return pattern.find(body)?.value
     }
 
     /**

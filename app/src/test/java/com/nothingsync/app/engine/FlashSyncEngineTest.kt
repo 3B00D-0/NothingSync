@@ -176,6 +176,20 @@ class FlashSyncEngineTest {
         assertTrue(com.nothingsync.app.util.UpdateManager.compareSemVer("1.10.0", "1.2.0") > 0)
         assertEquals(0, com.nothingsync.app.util.UpdateManager.compareSemVer("v1.1.0", "1.1.0"))
         assertTrue(com.nothingsync.app.util.UpdateManager.compareSemVer("1.0.9", "1.1.0") < 0)
+
+        val trusted = com.nothingsync.app.util.UpdateManager.extractApkUrlFromBody(
+            "Download: [APK](https://raw.githubusercontent.com/3B00D-0/NothingSync/releases/NothingSync-v1.2.0.apk)",
+            expectedRepoSlug = "3B00D-0/NothingSync"
+        )
+        assertEquals(
+            "https://raw.githubusercontent.com/3B00D-0/NothingSync/releases/NothingSync-v1.2.0.apk",
+            trusted
+        )
+        val untrusted = com.nothingsync.app.util.UpdateManager.extractApkUrlFromBody(
+            "Download: https://evil.example.com/NothingSync-v1.2.0.apk",
+            expectedRepoSlug = "3B00D-0/NothingSync"
+        )
+        assertNull(untrusted)
     }
 
     private fun compressToNothingAuthorTag(csv: String): String {
