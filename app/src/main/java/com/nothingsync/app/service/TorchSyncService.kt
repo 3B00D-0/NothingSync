@@ -1,0 +1,447 @@
+package com.nothingsync.app.service
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.os.Build
+import android.os.IBinder
+import android.os.PowerManager
+import android.os.SystemClock
+import android.telephony.TelephonyManager
+import androidx.core.app.NotificationCompat
+import com.nothingsync.app.MainActivity
+import com.nothingsync.app.NothingSyncApp
+import com.nothingsync.app.R
+import com.nothingsync.app.data.FlashSegment
+import com.nothingsync.app.engine.FlashSyncEngine
+import com.nothingsync.app.util.OppoSetupHelper
+import com.nothingsync.app.util.SmartGuardChecker
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+
+/**
+ * Short-lived ForegroundService that drives the Oppo F11 rear LED flash in exact rhythm
+ * with the selected Nothing tone's cached millisecond timeline.
+ *
+ * Guarantees:
+ * - Zero idle runtime: only runs during active ringing or a single notification alert, then calls stopSelf().
+ * - Torch ALWAYS turns OFF inside try/finally blocks on call answer, call end, cancellation, or error.
+ * - Acquires a bounded PARTIAL_WAKE_LOCK while screen is off and always releases it in finally/onDestroy.
+ */
+class TorchSyncService : Service() {
+
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private var activeFlashJob: Job? = null
+    private var wakeLock: PowerManager.WakeLock? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        ensureNotificationChannel(this)
+        // Promote immediately on Android 11 so startForegroundService never times out
+        startForeground(NOTIFICATION_ID, buildNotification("Preparing Glyph flash sync..."))
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        ensureNotificationChannel(this)
+        val action = intent?.action
+
+        when (action) {
+            ACTION_STOP_SYNC -> {
+                stopAllAndFinish()
+                return START_NOT_STICKY
+            }
+
+            ACTION_START_CALL_SYNC -> {
+                startForeground(NOTIFICATION_ID, buildNotification("Incoming call • Glyph flash active"))
+                startCallFlashLoop()
+                return START_NOT_STICKY
+            }
+
+            ACTION_START_NOTIF_SYNC -> {
+                if (isCallSyncRunning.get()) {
+                    // Incoming call always takes priority over notification alerts
+                    return START_NOT_STICKY
+                }
+                val bypassGuards = intent.getBooleanExtra(EXTRA_BYPASS_GUARDS, false)
+                val sourceLabel = intent.getStringExtra(EXTRA_SOURCE_LABEL) ?: "Notification"
+                startForeground(NOTIFICATION_ID, buildNotification("$sourceLabel • Glyph alert"))
+                startNotificationFlashOnce(bypassGuards = bypassGuards)
+                return START_NOT_STICKY
+            }
+
+            else -> {
+                stopAllAndFinish()
+                return START_NOT_STICKY
+            }
+        }
+    }
+
+    private fun startCallFlashLoop() {
+        val generation = runGeneration.incrementAndGet()
+        activeFlashJob?.cancel()
+        isCallSyncRunning.set(true)
+
+        val app = NothingSyncApp.from(this)
+        val torch = app.torchController
+
+        activeFlashJob = serviceScope.launch {
+            acquireBoundedWakeLock(MAX_CALL_DURATION_MS + 5_000L)
+            try {
+                val guards = app.preferencesStore.getSmartGuards()
+                if (!guards.callSyncEnabled || SmartGuardChecker.isInQuietHours(guards)) {
+                    return@launch
+                }
+                if (SmartGuardChecker.isDeviceTooHotForFlash(this@TorchSyncService)) {
+                    return@launch
+                }
+                if (guards.pocketModeEnabled && SmartGuardChecker.isPhoneInPocket(this@TorchSyncService)) {
+                    return@launch
+                }
+
+                val toneId = app.preferencesStore.getSelectedCallToneId()
+                val sensitivity = app.preferencesStore.getSensitivity()
+                val segments = resolveSegmentsFast(app, toneId, sensitivity)
+
+                // Compensate for Oppo F11 ringer startup / AudioFlinger speaker latency
+                val syncOffsetMs = app.preferencesStore.getSyncOffsetMs()
+                if (syncOffsetMs > 0) {
+                    delay(syncOffsetMs.toLong())
+                }
+
+                val serviceStartMs = SystemClock.elapsedRealtime()
+                while (isActive && generation == runGeneration.get()) {
+                    val elapsedTotal = SystemClock.elapsedRealtime() - serviceStartMs
+                    if (elapsedTotal >= MAX_CALL_DURATION_MS) break
+                    if (!isPhoneStillRingingSafe()) break
+
+                    runTimelinePass(
+                        torch = torch,
+                        segments = segments,
+                        maxPassDurationMs = MAX_CALL_DURATION_MS - elapsedTotal,
+                        shouldContinue = {
+                            isActive && generation == runGeneration.get()
+                        }
+                    )
+
+                    // Brief rhythmic breath before looping if the tone didn't end with OFF
+                    if (isActive && generation == runGeneration.get()) {
+                        torch.setTorch(false)
+                        if (!isPhoneStillRingingSafe()) break
+                        delay(80L)
+                    }
+                }
+            } finally {
+                // CRITICAL: Guarantee torch ALWAYS turns off on call end, answer, cancel, or error
+                torch.forceOff()
+                isCallSyncRunning.set(false)
+                releaseWakeLock()
+                if (generation == runGeneration.get()) {
+                    stopSelfSafely()
+                }
+            }
+        }
+    }
+
+    private fun startNotificationFlashOnce(bypassGuards: Boolean) {
+        val generation = runGeneration.incrementAndGet()
+        activeFlashJob?.cancel()
+
+        val app = NothingSyncApp.from(this)
+        val torch = app.torchController
+
+        activeFlashJob = serviceScope.launch {
+            acquireBoundedWakeLock(MAX_NOTIF_DURATION_MS + 3_000L)
+            try {
+                val guards = app.preferencesStore.getSmartGuards()
+                if (!bypassGuards) {
+                    if (!guards.notifSyncEnabled) return@launch
+                    if (SmartGuardChecker.isInQuietHours(guards)) return@launch
+                    if (SmartGuardChecker.isDeviceTooHotForFlash(this@TorchSyncService)) return@launch
+                    if (guards.screenOffOnlyNotifications && SmartGuardChecker.isScreenOn(this@TorchSyncService)) {
+                        return@launch
+                    }
+                    if (guards.pocketModeEnabled && SmartGuardChecker.isPhoneInPocket(this@TorchSyncService)) {
+                        return@launch
+                    }
+                }
+
+                val toneId = app.preferencesStore.getSelectedNotifToneId()
+                val sensitivity = app.preferencesStore.getSensitivity()
+                val segments = resolveSegmentsFast(app, toneId, sensitivity)
+
+                runTimelinePass(
+                    torch = torch,
+                    segments = segments,
+                    maxPassDurationMs = MAX_NOTIF_DURATION_MS,
+                    shouldContinue = {
+                        isActive && generation == runGeneration.get() && !isCallSyncRunning.get()
+                    }
+                )
+            } finally {
+                // CRITICAL: Guarantee torch ALWAYS turns off when notification flash completes or aborts
+                torch.forceOff()
+                releaseWakeLock()
+                if (generation == runGeneration.get() && !isCallSyncRunning.get()) {
+                    stopSelfSafely()
+                }
+            }
+        }
+    }
+
+    private suspend fun resolveSegmentsFast(
+        app: NothingSyncApp,
+        toneId: String,
+        sensitivity: com.nothingsync.app.data.Sensitivity
+    ): List<FlashSegment> {
+        app.flashSyncEngine.loadCachedTimelineFast(toneId, sensitivity)?.let { cached ->
+            if (cached.segments.isNotEmpty()) return cached.segments
+        }
+        val tone = app.toneRepository.findToneById(toneId)
+        if (tone != null) {
+            val generated = app.flashSyncEngine.getOrGenerateTimeline(tone, sensitivity)
+            if (generated.segments.isNotEmpty()) return generated.segments
+        }
+        return FlashSyncEngine.defaultFallbackSegments()
+    }
+
+    private suspend fun runTimelinePass(
+        torch: com.nothingsync.app.engine.TorchController,
+        segments: List<FlashSegment>,
+        maxPassDurationMs: Long,
+        shouldContinue: () -> Boolean
+    ) {
+        val passStart = SystemClock.elapsedRealtime()
+        var cumulativeMs = 0L
+        for (segment in segments) {
+            if (!shouldContinue()) break
+            if (SystemClock.elapsedRealtime() - passStart >= maxPassDurationMs) break
+
+            cumulativeMs += segment.durationMs
+            val targetElapsed = passStart + minOf(cumulativeMs, maxPassDurationMs)
+
+            if (segment.on && segment.durationMs > MAX_CONTINUOUS_ON_MS) {
+                // Duty-cycle thermal breather: never let an unusually long ON block stay lit continuously
+                var segmentOnStart = SystemClock.elapsedRealtime()
+                torch.setTorch(true)
+                while (shouldContinue()) {
+                    val now = SystemClock.elapsedRealtime()
+                    val remaining = targetElapsed - now
+                    if (remaining <= 0L) break
+                    if (now - segmentOnStart >= MAX_CONTINUOUS_ON_MS && remaining > 90L) {
+                        torch.setTorch(false)
+                        delay(60L)
+                        if (!shouldContinue()) break
+                        torch.setTorch(true)
+                        segmentOnStart = SystemClock.elapsedRealtime()
+                    } else {
+                        delay(minOf(remaining, 35L))
+                    }
+                }
+            } else {
+                torch.setTorch(segment.on)
+                while (shouldContinue()) {
+                    val remaining = targetElapsed - SystemClock.elapsedRealtime()
+                    if (remaining <= 0L) break
+                    delay(minOf(remaining, 35L))
+                }
+            }
+        }
+    }
+
+    /**
+     * Secondary ColorOS safety check: verifies TelephonyManager still reports RINGING
+     * so even if a system IDLE broadcast is delayed, the torch still stops automatically.
+     */
+    @Suppress("DEPRECATION")
+    private fun isPhoneStillRingingSafe(): Boolean {
+        if (!OppoSetupHelper.hasReadPhoneState(this)) return true
+        return try {
+            val tm = getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager ?: return true
+            tm.callState == TelephonyManager.CALL_STATE_RINGING
+        } catch (_: Exception) {
+            true
+        }
+    }
+
+    private fun stopAllAndFinish() {
+        runGeneration.incrementAndGet()
+        isCallSyncRunning.set(false)
+        activeFlashJob?.cancel()
+        activeFlashJob = null
+        try {
+            NothingSyncApp.from(this).torchController.forceOff()
+        } finally {
+            releaseWakeLock()
+            stopSelfSafely()
+        }
+    }
+
+    private fun stopSelfSafely() {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+            } else {
+                @Suppress("DEPRECATION")
+                stopForeground(true)
+            }
+        } catch (_: Exception) {}
+        stopSelf()
+    }
+
+    private fun acquireBoundedWakeLock(timeoutMs: Long) {
+        releaseWakeLock()
+        try {
+            val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
+            wakeLock = pm.newWakeLock(
+                PowerManager.PARTIAL_WAKE_LOCK,
+                "NothingSync::TorchSyncWakeLock"
+            ).apply {
+                setReferenceCounted(false)
+                acquire(timeoutMs)
+            }
+        } catch (_: Exception) {}
+    }
+
+    private fun releaseWakeLock() {
+        try {
+            wakeLock?.let { if (it.isHeld) it.release() }
+        } catch (_: Exception) {
+        } finally {
+            wakeLock = null
+        }
+    }
+
+    private fun buildNotification(statusText: String): Notification {
+        val openAppIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val contentPi = PendingIntent.getActivity(
+            this,
+            0,
+            openAppIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val stopIntent = Intent(this, TorchSyncService::class.java).apply {
+            action = ACTION_STOP_SYNC
+        }
+        val stopPi = PendingIntent.getService(
+            this,
+            1,
+            stopIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_glyph_notify)
+            .setContentTitle("NothingSync")
+            .setContentText(statusText)
+            .setOngoing(true)
+            .setSilent(true)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setContentIntent(contentPi)
+            .addAction(0, "Stop Flash", stopPi)
+            .build()
+    }
+
+    override fun onDestroy() {
+        runGeneration.incrementAndGet()
+        isCallSyncRunning.set(false)
+        activeFlashJob?.cancel()
+        activeFlashJob = null
+        try {
+            NothingSyncApp.from(this).torchController.forceOff()
+        } finally {
+            releaseWakeLock()
+            serviceScope.cancel()
+        }
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    companion object {
+        const val CHANNEL_ID = "nothingsync_torch_channel"
+        private const val NOTIFICATION_ID = 7101
+
+        const val ACTION_START_CALL_SYNC = "com.nothingsync.app.action.START_CALL_SYNC"
+        const val ACTION_START_NOTIF_SYNC = "com.nothingsync.app.action.START_NOTIF_SYNC"
+        const val ACTION_STOP_SYNC = "com.nothingsync.app.action.STOP_SYNC"
+
+        private const val EXTRA_BYPASS_GUARDS = "extra_bypass_guards"
+        private const val EXTRA_SOURCE_LABEL = "extra_source_label"
+
+        private const val MAX_CALL_DURATION_MS = 60_000L
+        private const val MAX_NOTIF_DURATION_MS = 5_000L
+        private const val MAX_CONTINUOUS_ON_MS = 1_200L
+
+        private val runGeneration = AtomicLong(0L)
+        private val isCallSyncRunning = AtomicBoolean(false)
+
+        fun isCallSyncActive(): Boolean = isCallSyncRunning.get()
+
+        fun ensureNotificationChannel(context: Context) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                    ?: return
+                if (nm.getNotificationChannel(CHANNEL_ID) == null) {
+                    val channel = NotificationChannel(
+                        CHANNEL_ID,
+                        "Glyph Flash Sync",
+                        NotificationManager.IMPORTANCE_LOW
+                    ).apply {
+                        description = "Shown briefly while rear LED flashes in sync with calls or notifications."
+                        setSound(null, null)
+                        enableLights(false)
+                        enableVibration(false)
+                        setShowBadge(false)
+                    }
+                    nm.createNotificationChannel(channel)
+                }
+            }
+        }
+
+        fun createCallSyncIntent(context: Context): Intent =
+            Intent(context, TorchSyncService::class.java).apply {
+                action = ACTION_START_CALL_SYNC
+            }
+
+        fun createNotifSyncIntent(
+            context: Context,
+            sourceLabel: String = "Notification",
+            bypassGuards: Boolean = false
+        ): Intent = Intent(context, TorchSyncService::class.java).apply {
+            action = ACTION_START_NOTIF_SYNC
+            putExtra(EXTRA_SOURCE_LABEL, sourceLabel)
+            putExtra(EXTRA_BYPASS_GUARDS, bypassGuards)
+        }
+
+        /**
+         * Immediately invalidates any active flash job, forces the rear torch OFF directly,
+         * and stops TorchSyncService so the LED can never stay stuck on call answer/end.
+         */
+        fun requestImmediateStop(context: Context) {
+            runGeneration.incrementAndGet()
+            isCallSyncRunning.set(false)
+            try {
+                NothingSyncApp.from(context).torchController.forceOff()
+            } catch (_: Exception) {}
+            try {
+                context.stopService(Intent(context, TorchSyncService::class.java))
+            } catch (_: Exception) {}
+        }
+    }
+}

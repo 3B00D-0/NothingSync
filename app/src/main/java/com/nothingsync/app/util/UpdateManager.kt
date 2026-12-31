@@ -1,0 +1,265 @@
+package com.nothingsync.app.util
+
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import androidx.core.content.FileProvider
+import com.nothingsync.app.BuildConfig
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+
+data class ReleaseInfo(
+    val tagName: String,
+    val versionName: String,
+    val title: String,
+    val releaseNotes: String,
+    val apkDownloadUrl: String,
+    val apkFileName: String,
+    val apkSizeBytes: Long
+)
+
+sealed class UpdateUiState {
+    data object Idle : UpdateUiState()
+    data object Checking : UpdateUiState()
+    data class UpToDate(val currentVersion: String) : UpdateUiState()
+    data class UpdateAvailable(val release: ReleaseInfo) : UpdateUiState()
+    data class Downloading(
+        val release: ReleaseInfo,
+        val progress: Float,
+        val downloadedMb: Float,
+        val totalMb: Float
+    ) : UpdateUiState()
+    data class ReadyToInstall(val release: ReleaseInfo, val apkFile: File) : UpdateUiState()
+    data class Error(val message: String) : UpdateUiState()
+}
+
+sealed class InstallLaunchResult {
+    data object Launched : InstallLaunchResult()
+    data object NeedsInstallPermission : InstallLaunchResult()
+    data class Error(val message: String) : InstallLaunchResult()
+}
+
+/**
+ * Zero-dependency GitHub Releases in-app updater.
+ * Queries `https://api.github.com/repos/3B00D-0/NothingSync/releases/latest`,
+ * downloads the signed APK into `cacheDir/updates/`, and launches Android's Package Installer
+ * via FileProvider so upgrades install in-place without uninstalling or losing settings.
+ */
+object UpdateManager {
+
+    private const val CONNECT_TIMEOUT_MS = 12_000
+    private const val READ_TIMEOUT_MS = 25_000
+    private const val MAX_REDIRECTS = 5
+
+    val repoSlug: String
+        get() = "${BuildConfig.GITHUB_OWNER}/${BuildConfig.GITHUB_REPO}"
+
+    suspend fun checkForUpdate(): Result<ReleaseInfo?> = withContext(Dispatchers.IO) {
+        runCatching {
+            val apiUrl = "https://api.github.com/repos/$repoSlug/releases/latest"
+            val conn = openHttpConnection(apiUrl, acceptHeader = "application/vnd.github+json")
+            try {
+                val code = conn.responseCode
+                if (code == HttpURLConnection.HTTP_NOT_FOUND) {
+                    return@runCatching null
+                }
+                if (code !in 200..299) {
+                    throw IllegalStateException("GitHub API returned HTTP $code")
+                }
+                val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                val json = JSONObject(body)
+                val tagName = json.optString("tag_name").trim()
+                if (tagName.isBlank()) return@runCatching null
+
+                val assets = json.optJSONArray("assets") ?: return@runCatching null
+                var apkAsset: JSONObject? = null
+                for (i in 0 until assets.length()) {
+                    val item = assets.optJSONObject(i) ?: continue
+                    val name = item.optString("name")
+                    if (name.endsWith(".apk", ignoreCase = true)) {
+                        apkAsset = item
+                        break
+                    }
+                }
+                val asset = apkAsset ?: return@runCatching null
+
+                val remoteVersion = tagName.removePrefix("v").removePrefix("V")
+                if (compareSemVer(remoteVersion, BuildConfig.VERSION_NAME) <= 0) {
+                    return@runCatching null
+                }
+
+                ReleaseInfo(
+                    tagName = tagName,
+                    versionName = remoteVersion,
+                    title = json.optString("name").ifBlank { "NothingSync $tagName" },
+                    releaseNotes = json.optString("body").trim(),
+                    apkDownloadUrl = asset.getString("browser_download_url"),
+                    apkFileName = asset.optString("name").ifBlank { "NothingSync-$tagName.apk" },
+                    apkSizeBytes = asset.optLong("size", 0L)
+                )
+            } finally {
+                conn.disconnect()
+            }
+        }
+    }
+
+    suspend fun downloadUpdateApk(
+        context: Context,
+        release: ReleaseInfo,
+        onProgress: (progress: Float, downloadedMb: Float, totalMb: Float) -> Unit
+    ): Result<File> = withContext(Dispatchers.IO) {
+        runCatching {
+            val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
+            // Clean previous cached APKs so cache never grows unbounded
+            updatesDir.listFiles()?.forEach { it.delete() }
+
+            val safeName = release.apkFileName.replace(Regex("[^a-zA-Z0-9._\\-]"), "_")
+            val tempFile = File(updatesDir, "$safeName.part")
+            val finalFile = File(updatesDir, safeName)
+
+            val conn = openHttpConnection(
+                urlString = release.apkDownloadUrl,
+                acceptHeader = "application/octet-stream"
+            )
+            try {
+                val code = conn.responseCode
+                if (code !in 200..299) {
+                    throw IllegalStateException("Download failed (HTTP $code)")
+                }
+                val contentLength = conn.contentLengthLong.takeIf { it > 0L } ?: release.apkSizeBytes
+                val totalMb = if (contentLength > 0L) contentLength / (1024f * 1024f) else 0f
+
+                var downloaded = 0L
+                var lastEmitBytes = 0L
+                conn.inputStream.use { input ->
+                    FileOutputStream(tempFile).use { output ->
+                        val buffer = ByteArray(16 * 1024)
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read <= 0) break
+                            output.write(buffer, 0, read)
+                            downloaded += read
+                            if (downloaded - lastEmitBytes >= 128 * 1024L || downloaded == contentLength) {
+                                lastEmitBytes = downloaded
+                                val pct = if (contentLength > 0L) {
+                                    (downloaded.toFloat() / contentLength.toFloat()).coerceIn(0f, 1f)
+                                } else {
+                                    0f
+                                }
+                                onProgress(pct, downloaded / (1024f * 1024f), totalMb)
+                            }
+                        }
+                    }
+                }
+
+                if (tempFile.length() < 100_000L) {
+                    tempFile.delete()
+                    throw IllegalStateException("Downloaded APK appears incomplete.")
+                }
+                if (finalFile.exists()) finalFile.delete()
+                if (!tempFile.renameTo(finalFile)) {
+                    tempFile.copyTo(finalFile, overwrite = true)
+                    tempFile.delete()
+                }
+                onProgress(1f, finalFile.length() / (1024f * 1024f), maxOf(totalMb, finalFile.length() / (1024f * 1024f)))
+                finalFile
+            } finally {
+                conn.disconnect()
+            }
+        }
+    }
+
+    fun launchApkInstaller(context: Context, apkFile: File): InstallLaunchResult {
+        if (!apkFile.exists()) {
+            return InstallLaunchResult.Error("Update file missing — tap Update again.")
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            !context.packageManager.canRequestPackageInstalls()
+        ) {
+            return try {
+                val permIntent = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES).apply {
+                    data = Uri.parse("package:${context.packageName}")
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(permIntent)
+                InstallLaunchResult.NeedsInstallPermission
+            } catch (e: Exception) {
+                InstallLaunchResult.Error("Enable 'Install unknown apps' for NothingSync in Settings.")
+            }
+        }
+
+        return try {
+            val contentUri = FileProvider.getUriForFile(
+                context,
+                "${context.packageName}.fileprovider",
+                apkFile
+            )
+            val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(contentUri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(installIntent)
+            InstallLaunchResult.Launched
+        } catch (e: Exception) {
+            InstallLaunchResult.Error(e.message ?: "Unable to launch Android installer.")
+        }
+    }
+
+    /**
+     * Compares dotted semantic versions like "1.2.0" vs "1.1.0" or "v1.10.0" vs "v1.2.0".
+     * Returns > 0 if remote > current, 0 if equal, < 0 if remote < current.
+     */
+    fun compareSemVer(remote: String, current: String): Int {
+        val rParts = parseVersionParts(remote)
+        val cParts = parseVersionParts(current)
+        val maxLen = maxOf(rParts.size, cParts.size)
+        for (i in 0 until maxLen) {
+            val rv = rParts.getOrElse(i) { 0 }
+            val cv = cParts.getOrElse(i) { 0 }
+            if (rv != cv) return rv.compareTo(cv)
+        }
+        return 0
+    }
+
+    private fun parseVersionParts(version: String): List<Int> =
+        version.trim()
+            .removePrefix("v")
+            .removePrefix("V")
+            .substringBefore('-')
+            .split('.')
+            .map { it.toIntOrNull() ?: 0 }
+
+    private fun openHttpConnection(urlString: String, acceptHeader: String): HttpURLConnection {
+        var currentUrl = urlString
+        repeat(MAX_REDIRECTS) {
+            val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = CONNECT_TIMEOUT_MS
+                readTimeout = READ_TIMEOUT_MS
+                instanceFollowRedirects = true
+                setRequestProperty("Accept", acceptHeader)
+                setRequestProperty("User-Agent", "NothingSync/${BuildConfig.VERSION_NAME}")
+            }
+            val code = conn.responseCode
+            if (code in listOf(301, 302, 303, 307, 308)) {
+                val nextLocation = conn.getHeaderField("Location")
+                conn.disconnect()
+                if (nextLocation.isNullOrBlank()) {
+                    throw IllegalStateException("Redirect missing Location header")
+                }
+                currentUrl = nextLocation
+            } else {
+                return conn
+            }
+        }
+        throw IllegalStateException("Too many redirects while contacting GitHub")
+    }
+}
