@@ -39,6 +39,9 @@ class PreferencesStore(context: Context) {
     private val _syncOffsetMs = MutableStateFlow(getSyncOffsetMs())
     val syncOffsetMs: StateFlow<Int> = _syncOffsetMs.asStateFlow()
 
+    private val _lastTriggerDiagnostic = MutableStateFlow(getLastTriggerDiagnostic())
+    val lastTriggerDiagnostic: StateFlow<String> = _lastTriggerDiagnostic.asStateFlow()
+
     fun getSelectedCallToneId(): String =
         prefs.getString(KEY_CALL_TONE_ID, DEFAULT_CALL_TONE_ID) ?: DEFAULT_CALL_TONE_ID
 
@@ -63,14 +66,29 @@ class PreferencesStore(context: Context) {
         _sensitivity.value = sensitivity
     }
 
-    fun getSyncOffsetMs(): Int =
-        prefs.getInt(KEY_SYNC_OFFSET_MS, DEFAULT_SYNC_OFFSET_MS)
+    fun getSyncOffsetMs(): Int {
+        val defaultDelay = com.nothingsync.app.util.OppoSetupHelper.detectDeviceProfile().recommendedCallDelayMs
+        return prefs.getInt(KEY_SYNC_OFFSET_MS, defaultDelay)
             .coerceIn(MIN_SYNC_OFFSET_MS, MAX_SYNC_OFFSET_MS)
+    }
 
     fun setSyncOffsetMs(offsetMs: Int) {
         val clamped = offsetMs.coerceIn(MIN_SYNC_OFFSET_MS, MAX_SYNC_OFFSET_MS)
         prefs.edit().putInt(KEY_SYNC_OFFSET_MS, clamped).apply()
         _syncOffsetMs.value = clamped
+    }
+
+    fun getLastTriggerDiagnostic(): String =
+        prefs.getString(KEY_LAST_TRIGGER_DIAG, "No triggers recorded yet") ?: "No triggers recorded yet"
+
+    fun recordLastTrigger(message: String) {
+        val cal = java.util.Calendar.getInstance()
+        val hh = cal.get(java.util.Calendar.HOUR_OF_DAY)
+        val mm = cal.get(java.util.Calendar.MINUTE)
+        val ss = cal.get(java.util.Calendar.SECOND)
+        val stamped = "%02d:%02d:%02d • %s".format(hh, mm, ss, message)
+        prefs.edit().putString(KEY_LAST_TRIGGER_DIAG, stamped).apply()
+        _lastTriggerDiagnostic.value = stamped
     }
 
     fun isExcludeFromRecentsEnabled(): Boolean =
@@ -93,7 +111,8 @@ class PreferencesStore(context: Context) {
         screenEffectColor = ScreenEffectColor.fromNameOrDefault(
             prefs.getString(KEY_SCREEN_EFFECT_COLOR, ScreenEffectColor.NOTHING_RED.name)
         ),
-        pocketModeEnabled = prefs.getBoolean(KEY_POCKET_MODE_ENABLED, true),
+        // OFF by default so placing the phone face-down to see the rear LED flash is never blocked!
+        pocketModeEnabled = prefs.getBoolean(KEY_POCKET_MODE_ENABLED, false),
         screenOffOnlyNotifications = prefs.getBoolean(KEY_SCREEN_OFF_ONLY_NOTIF, true),
         quietHoursEnabled = prefs.getBoolean(KEY_QUIET_HOURS_ENABLED, false),
         quietStartMinutes = prefs.getInt(KEY_QUIET_START_MIN, 23 * 60),
@@ -149,13 +168,14 @@ class PreferencesStore(context: Context) {
         private const val KEY_NOTIF_TONE_ID = "selected_notif_tone_id"
         private const val KEY_SENSITIVITY = "sync_sensitivity"
         private const val KEY_SYNC_OFFSET_MS = "real_call_sync_delay_ms"
+        private const val KEY_LAST_TRIGGER_DIAG = "last_trigger_diagnostic"
         private const val KEY_EXCLUDE_FROM_RECENTS = "exclude_from_recents"
         private const val KEY_CALL_SYNC_ENABLED = "call_sync_enabled"
         private const val KEY_NOTIF_SYNC_ENABLED = "notif_sync_enabled"
         private const val KEY_NOTIF_OUTPUT_MODE = "notif_output_mode"
         private const val KEY_SCREEN_EFFECT_STYLE = "screen_effect_style"
         private const val KEY_SCREEN_EFFECT_COLOR = "screen_effect_color"
-        private const val KEY_POCKET_MODE_ENABLED = "pocket_mode_enabled"
+        private const val KEY_POCKET_MODE_ENABLED = "pocket_mode_enabled_v2"
         private const val KEY_SCREEN_OFF_ONLY_NOTIF = "screen_off_only_notif"
         private const val KEY_QUIET_HOURS_ENABLED = "quiet_hours_enabled"
         private const val KEY_QUIET_START_MIN = "quiet_start_minutes"
@@ -168,8 +188,8 @@ class PreferencesStore(context: Context) {
         const val MIN_SYNC_OFFSET_MS = 0
         const val MAX_SYNC_OFFSET_MS = 1200
 
-        const val DEFAULT_CALL_TONE_ID = "asset:ringtones/calls/01_crossing.ogg"
-        const val DEFAULT_NOTIF_TONE_ID = "asset:ringtones/notifications/01_oi!.ogg"
+        const val DEFAULT_CALL_TONE_ID = "asset:ringtones/studio_calls/01_nothing_pulse.ogg"
+        const val DEFAULT_NOTIF_TONE_ID = "asset:ringtones/studio_notifications/01_crystal_drop.ogg"
 
         val DEFAULT_RECOMMENDED_PACKAGES = setOf(
             "com.whatsapp",
@@ -179,8 +199,10 @@ class PreferencesStore(context: Context) {
             "com.instagram.android",
             "com.facebook.orca",
             "com.google.android.apps.messaging",
+            "com.samsung.android.messaging",
             "com.android.mms",
             "com.coloros.mms",
+            "com.truecaller",
             "com.snapchat.android",
             "com.discord",
             "com.google.android.gm"

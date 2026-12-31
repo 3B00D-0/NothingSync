@@ -3,6 +3,7 @@ package com.nothingsync.app.service
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.os.PowerManager
 import android.os.SystemClock
 import android.telephony.TelephonyManager
 import androidx.core.content.ContextCompat
@@ -10,11 +11,10 @@ import com.nothingsync.app.NothingSyncApp
 import com.nothingsync.app.util.SmartGuardChecker
 
 /**
- * Zero-idle-drain static BroadcastReceiver for incoming calls on Oppo F11 (ColorOS 11).
+ * Zero-idle-drain static BroadcastReceiver for incoming calls (Layer 1 of 3-layer call wake).
  *
- * - EXTRA_STATE_RINGING: captures exact arrival timestamp and starts short-lived TorchSyncService.
- * - EXTRA_STATE_OFFHOOK (answered) / EXTRA_STATE_IDLE (ended): immediately cancels active sync,
- *   forces rear LED OFF as a double safety guarantee, and stops TorchSyncService.
+ * Acquires a brief 5-second handoff PARTIAL_WAKE_LOCK before starting TorchSyncService so the CPU
+ * never re-enters deep sleep while the screen is OFF before the foreground service takes over.
  */
 class PhoneStateReceiver : BroadcastReceiver() {
 
@@ -26,30 +26,84 @@ class PhoneStateReceiver : BroadcastReceiver() {
 
         when (state) {
             TelephonyManager.EXTRA_STATE_RINGING -> {
-                val ringReceivedElapsed = SystemClock.elapsedRealtime()
-                val guards = app.preferencesStore.getSmartGuards()
-                if (!guards.callSyncEnabled) return
-                if (SmartGuardChecker.isInQuietHours(guards)) return
-
-                // Stop any live UI preview so incoming call owns the torch cleanly
-                app.liveSyncPlayer.stop()
-
-                try {
-                    ContextCompat.startForegroundService(
-                        context,
-                        TorchSyncService.createCallSyncIntent(context, ringReceivedElapsed)
-                    )
-                } catch (_: Exception) {
-                    // Fail safely if OS refuses FGS start under extreme restriction
-                    app.torchController.forceOff()
-                }
+                triggerCallFlashSafely(context, source = "PhoneStateReceiver", isVoipCall = false)
             }
 
             TelephonyManager.EXTRA_STATE_OFFHOOK,
             TelephonyManager.EXTRA_STATE_IDLE -> {
-                // Immediately cancel coroutine + unconditionally turn torch OFF + stop service
                 TorchSyncService.requestImmediateStop(context)
             }
+        }
+    }
+
+    companion object {
+        private const val TRIGGER_DEBOUNCE_MS = 1_500L
+
+        @Volatile
+        private var lastCallTriggerElapsed: Long = 0L
+
+        /**
+         * Unified, deduplicated entry point shared by:
+         * 1. Static PhoneStateReceiver (PHONE_STATE broadcast)
+         * 2. OS-bound GlyphNotificationListener's live PhoneStateListener (bypasses ColorOS screen-off freeze)
+         * 3. GlyphNotificationListener's CATEGORY_CALL detector (covers GSM + Dual-SIM + WhatsApp/Telegram calls)
+         */
+        fun triggerCallFlashSafely(
+            context: Context,
+            source: String,
+            isVoipCall: Boolean
+        ) {
+            val now = SystemClock.elapsedRealtime()
+            val app = NothingSyncApp.from(context)
+            val guards = app.preferencesStore.getSmartGuards()
+            if (!guards.callSyncEnabled) {
+                app.preferencesStore.recordLastTrigger("Call skipped: Call Sync toggle is OFF")
+                return
+            }
+            if (SmartGuardChecker.isInQuietHours(guards)) {
+                app.preferencesStore.recordLastTrigger("Call skipped: Quiet Hours active")
+                return
+            }
+
+            // Deduplicate across all 3 redundant wake layers so one call starts TorchSyncService once
+            if (TorchSyncService.isCallSyncActive() || (now - lastCallTriggerElapsed) < TRIGGER_DEBOUNCE_MS) {
+                return
+            }
+            lastCallTriggerElapsed = now
+
+            // Acquire immediate short handoff wake lock so screen-off deep sleep cannot delay service start
+            acquireHandoffWakeLock(context)
+
+            // Stop any live UI preview cleanly
+            app.liveSyncPlayer.stop()
+
+            val screenState = if (SmartGuardChecker.isScreenOn(context)) "Screen ON" else "Screen OFF"
+            try {
+                ContextCompat.startForegroundService(
+                    context,
+                    TorchSyncService.createCallSyncIntent(
+                        context = context,
+                        ringReceivedElapsed = now,
+                        isVoipCall = isVoipCall,
+                        triggerSource = "$source • $screenState"
+                    )
+                )
+            } catch (e: Exception) {
+                app.preferencesStore.recordLastTrigger("Call FGS blocked ($source): ${e.javaClass.simpleName}")
+                app.torchController.forceOff()
+            }
+        }
+
+        private fun acquireHandoffWakeLock(context: Context) {
+            try {
+                val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
+                val wl = pm.newWakeLock(
+                    PowerManager.PARTIAL_WAKE_LOCK,
+                    "NothingSync::CallWakeHandoff"
+                )
+                wl.setReferenceCounted(false)
+                wl.acquire(5_000L)
+            } catch (_: Exception) {}
         }
     }
 }

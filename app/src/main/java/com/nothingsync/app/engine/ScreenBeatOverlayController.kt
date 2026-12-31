@@ -57,8 +57,8 @@ class ScreenBeatOverlayController(context: Context) {
                 val heightPx = if (style.isFullScreenBounds) {
                     WindowManager.LayoutParams.MATCH_PARENT
                 } else {
-                    // Strictly compact top footprint (58dp max) so content below stays 100% untouched
-                    (58f * density).toInt()
+                    // Strictly compact top footprint (72dp max) clearing tall punch-hole cutouts
+                    (72f * density).toInt()
                 }
 
                 val params = WindowManager.LayoutParams(
@@ -198,29 +198,83 @@ private class MinimalBeatOverlayView(
     }
 
     /**
-     * 1. NOTCH HALO: Slim glowing semicircular halo + twin beat dots framing the Oppo F11 waterdrop notch.
+     * Resolves the top display cutout bounding rect on Android 9+ (center, left, right punch-hole,
+     * waterdrop notch, or dynamic pill) so Top effects wrap ANY phone's real front camera accurately.
+     */
+    private fun findTopCameraCutoutRect(viewWidth: Float): android.graphics.Rect? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return null
+        val cutout = rootWindowInsets?.displayCutout ?: return null
+        val topRects = cutout.boundingRects.filter { r ->
+            r.width() > 0 && r.height() > 0 && r.top <= (60f * density)
+        }
+        if (topRects.isEmpty()) return null
+        // Pick the cutout closest to top edge
+        return topRects.minByOrNull { it.top }
+            ?.takeIf { it.width() < viewWidth * 0.72f }
+    }
+
+    /**
+     * 1. NOTCH HALO: Slim glowing halo + twin beat dots framing the exact front camera cutout
+     * on any Android phone (waterdrop notch, center punch-hole, left/right punch-hole, or pill).
      */
     private fun drawCameraHalo(canvas: Canvas, w: Float, colorArgb: Int) {
-        val cx = w / 2f
-        val notchRadius = 18f * density
-        val topY = 8f * density
+        val cutout = findTopCameraCutoutRect(w)
 
-        // Soft outer halo
         glowPaint.style = Paint.Style.STROKE
         glowPaint.strokeCap = Paint.Cap.ROUND
-        glowPaint.strokeWidth = (7f * density) * (0.6f + 0.4f * intensity)
+        glowPaint.strokeWidth = (6.8f * density) * (0.6f + 0.4f * intensity)
         glowPaint.color = withAlpha(colorArgb, (intensity * 90).toInt())
-        rectF.set(cx - notchRadius, topY - notchRadius * 0.45f, cx + notchRadius, topY + notchRadius * 1.55f)
-        canvas.drawArc(rectF, 15f, 150f, false, glowPaint)
 
-        // Razor-sharp core arc
         primaryPaint.style = Paint.Style.STROKE
         primaryPaint.strokeCap = Paint.Cap.ROUND
         primaryPaint.strokeWidth = 2.6f * density
         primaryPaint.color = withAlpha(colorArgb, (intensity * 255).toInt())
+
+        if (cutout != null) {
+            val pad = 4.5f * density
+            val left = (cutout.left - pad).coerceAtLeast(3f * density)
+            val right = (cutout.right + pad).coerceAtMost(w - 3f * density)
+            val top = (cutout.top - pad * 0.5f).coerceAtLeast(2f * density)
+            val bottom = cutout.bottom + pad
+            val isDetachedPunchHole = cutout.top > (5f * density)
+
+            if (isDetachedPunchHole) {
+                // Full crisp ring/pill wrapping punch-hole cameras (Samsung, Pixel, Xiaomi, OnePlus, Nothing)
+                val rx = (bottom - top) / 2f
+                rectF.set(left, top, right, bottom)
+                canvas.drawRoundRect(rectF, rx, rx, glowPaint)
+                canvas.drawRoundRect(rectF, rx, rx, primaryPaint)
+            } else {
+                // Sleek semicircular arc hugging top-edge waterdrop / teardrop notches (Oppo F11, etc.)
+                val cx = (left + right) / 2f
+                val r = maxOf((right - left) / 2f, (bottom - top) * 0.62f, 16f * density)
+                rectF.set(cx - r, top - r * 0.35f, cx + r, top + r * 1.55f)
+                canvas.drawArc(rectF, 15f, 150f, false, glowPaint)
+                canvas.drawArc(rectF, 15f, 150f, false, primaryPaint)
+            }
+
+            // Flanking minimalist Nothing dots (only draw on sides with breathing room)
+            primaryPaint.style = Paint.Style.FILL
+            val dotY = (top + bottom) / 2f
+            val dotR = (2.1f + 1.0f * intensity) * density
+            val spread = (9f + 4f * intensity) * density
+            if (left - spread > 8f * density) {
+                canvas.drawCircle(left - spread, dotY, dotR, primaryPaint)
+            }
+            if (right + spread < w - 8f * density) {
+                canvas.drawCircle(right + spread, dotY, dotR, primaryPaint)
+            }
+            return
+        }
+
+        // Classic fallback when phone reports no display cutout
+        val cx = w / 2f
+        val notchRadius = 18f * density
+        val topY = 8f * density
+        rectF.set(cx - notchRadius, topY - notchRadius * 0.45f, cx + notchRadius, topY + notchRadius * 1.55f)
+        canvas.drawArc(rectF, 15f, 150f, false, glowPaint)
         canvas.drawArc(rectF, 15f, 150f, false, primaryPaint)
 
-        // Flanking minimalist Nothing dots
         primaryPaint.style = Paint.Style.FILL
         val dotOffset = notchRadius + 10f * density + (4f * density * intensity)
         val dotY = topY + notchRadius * 0.72f
@@ -399,7 +453,8 @@ private class MinimalBeatOverlayView(
         val pillW = 88f * density
         val pillH = 18f * density
         val left = (w - pillW) / 2f
-        val top = 30f * density
+        val cutoutBottom = findTopCameraCutoutRect(w)?.bottom?.toFloat() ?: 0f
+        val top = maxOf(30f * density, cutoutBottom + 5f * density).coerceAtMost(50f * density)
         val corner = pillH / 2f
 
         rectF.set(left, top, left + pillW, top + pillH)

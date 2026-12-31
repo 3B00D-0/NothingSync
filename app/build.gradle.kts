@@ -11,11 +11,9 @@ android {
     defaultConfig {
         applicationId = "com.nothingsync.app"
         minSdk = 26
-        // Specifically targeting Oppo F11 (Android 11 / ColorOS 11, API 30)
-        //noinspection ExpiredTargetSdkVersion
-        targetSdk = 30
-        versionCode = 2
-        versionName = "1.1.0"
+        targetSdk = 34
+        versionCode = 3
+        versionName = "1.2.0"
 
         buildConfigField("String", "GITHUB_OWNER", "\"3B00D-0\"")
         buildConfigField("String", "GITHUB_REPO", "\"NothingSync\"")
@@ -23,6 +21,24 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
             useSupportLibrary = true
+        }
+    }
+
+    flavorDimensions += "edition"
+    productFlavors {
+        create("universal") {
+            dimension = "edition"
+            targetSdk = 34
+            buildConfigField("boolean", "IS_UNIVERSAL", "true")
+            buildConfigField("String", "EDITION_LABEL", "\"UNIVERSAL\"")
+        }
+        create("oppoF11") {
+            dimension = "edition"
+            // Specifically tuned for Oppo F11 (Android 11 / ColorOS 11, API 30)
+            //noinspection ExpiredTargetSdkVersion
+            targetSdk = 30
+            buildConfigField("boolean", "IS_UNIVERSAL", "false")
+            buildConfigField("String", "EDITION_LABEL", "\"OPPO F11\"")
         }
     }
 

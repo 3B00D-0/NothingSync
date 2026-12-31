@@ -53,6 +53,7 @@ class ToneRepository(private val context: Context) {
 
         result.sortedWith(
             compareBy<ToneItem> { it.category.ordinal }
+                .thenBy { if (it.path.contains("/studio_")) 0 else 1 }
                 .thenBy { it.fileName.lowercase(Locale.ROOT) }
         )
     }
@@ -70,10 +71,16 @@ class ToneRepository(private val context: Context) {
                 val category = inferCategoryFromAssetPath(assetPath)
                 val ext = entry.substringAfterLast('.', "").lowercase(Locale.ROOT)
                 val id = "asset:$childPath"
+                val baseName = formatDisplayName(entry)
+                val displayName = if (assetPath.lowercase(Locale.ROOT).contains("/studio_")) {
+                    "Studio • $baseName"
+                } else {
+                    baseName
+                }
                 out.add(
                     ToneItem(
                         id = id,
-                        displayName = formatDisplayName(entry),
+                        displayName = displayName,
                         fileName = entry,
                         extension = ext,
                         category = category,
@@ -83,7 +90,7 @@ class ToneRepository(private val context: Context) {
                     )
                 )
             } else {
-                // Recurse into subfolders (calls, notifications, alarms, ui)
+                // Recurse into subfolders (studio_calls, studio_notifications, calls, notifications, alarms, ui)
                 val subEntries = try {
                     context.assets.list(childPath)
                 } catch (_: Exception) {
@@ -231,7 +238,7 @@ class ToneRepository(private val context: Context) {
     private fun inferCategoryFromAssetPath(assetFolder: String): ToneCategory {
         val lower = assetFolder.lowercase(Locale.ROOT)
         return when {
-            lower.endsWith("/notifications") -> ToneCategory.NOTIFICATIONS
+            lower.endsWith("/notifications") || lower.endsWith("/studio_notifications") -> ToneCategory.NOTIFICATIONS
             lower.endsWith("/alarms") -> ToneCategory.ALARMS
             lower.endsWith("/ui") -> ToneCategory.UI
             else -> ToneCategory.CALLS

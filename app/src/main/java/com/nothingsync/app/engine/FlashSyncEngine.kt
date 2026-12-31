@@ -204,7 +204,7 @@ class FlashSyncEngine(
 
     companion object {
         private const val TIMELINES_DIR = "timelines"
-        private const val SCHEMA_VERSION = 2
+        private const val SCHEMA_VERSION = 3
 
         fun defaultFallbackSegments(): List<FlashSegment> = listOf(
             FlashSegment(on = true, durationMs = 110L),

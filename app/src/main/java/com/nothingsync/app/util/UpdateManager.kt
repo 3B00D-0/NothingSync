@@ -84,29 +84,42 @@ object UpdateManager {
                 }
 
                 val releaseBody = json.optString("body").trim()
+                val preferUniversal = BuildConfig.IS_UNIVERSAL
                 val assets = json.optJSONArray("assets")
-                var apkAsset: JSONObject? = null
+                val apkAssets = mutableListOf<JSONObject>()
                 if (assets != null) {
                     for (i in 0 until assets.length()) {
                         val item = assets.optJSONObject(i) ?: continue
                         val name = item.optString("name")
                         if (name.endsWith(".apk", ignoreCase = true)) {
-                            apkAsset = item
-                            break
+                            apkAssets.add(item)
                         }
                     }
+                }
+
+                val matchedAsset = if (preferUniversal) {
+                    apkAssets.firstOrNull { it.optString("name").contains("universal", ignoreCase = true) }
+                        ?: apkAssets.firstOrNull()
+                } else {
+                    apkAssets.firstOrNull { it.optString("name").contains("oppo", ignoreCase = true) }
+                        ?: apkAssets.firstOrNull { !it.optString("name").contains("universal", ignoreCase = true) }
+                        ?: apkAssets.firstOrNull()
                 }
 
                 val downloadUrl: String
                 val fileName: String
                 val sizeBytes: Long
-                if (apkAsset != null) {
-                    downloadUrl = apkAsset.getString("browser_download_url")
-                    fileName = apkAsset.optString("name").ifBlank { "NothingSync-$tagName.apk" }
-                    sizeBytes = apkAsset.optLong("size", 0L)
+                if (matchedAsset != null) {
+                    downloadUrl = matchedAsset.getString("browser_download_url")
+                    fileName = matchedAsset.optString("name").ifBlank { "NothingSync-$tagName.apk" }
+                    sizeBytes = matchedAsset.optLong("size", 0L)
                 } else {
-                    val bodyApkUrl = extractApkUrlFromBody(releaseBody)
-                        ?: "https://raw.githubusercontent.com/$repoSlug/releases/NothingSync-$tagName.apk"
+                    val bodyApkUrl = extractApkUrlFromBody(releaseBody, preferUniversal = preferUniversal)
+                        ?: if (preferUniversal) {
+                            "https://raw.githubusercontent.com/$repoSlug/releases/NothingSync-$tagName-Universal.apk"
+                        } else {
+                            "https://raw.githubusercontent.com/$repoSlug/releases/NothingSync-$tagName-OppoF11.apk"
+                        }
                     downloadUrl = bodyApkUrl
                     fileName = bodyApkUrl.substringAfterLast('/').ifBlank { "NothingSync-$tagName.apk" }
                     sizeBytes = 0L
@@ -232,14 +245,28 @@ object UpdateManager {
 
     /**
      * Extracts a trusted GitHub APK download URL from release notes when no binary asset is attached.
-     * Restricts strictly to this repository on github.com / raw.githubusercontent.com.
+     * Restricts strictly to this repository on github.com / raw.githubusercontent.com and prefers
+     * the URL matching the current app edition (Universal vs Oppo F11).
      */
-    fun extractApkUrlFromBody(body: String, expectedRepoSlug: String = repoSlug): String? {
+    fun extractApkUrlFromBody(
+        body: String,
+        expectedRepoSlug: String = repoSlug,
+        preferUniversal: Boolean = BuildConfig.IS_UNIVERSAL
+    ): String? {
         val pattern = Regex(
             """https://(?:raw\.githubusercontent\.com|github\.com)/${Regex.escape(expectedRepoSlug)}/[^\s)"'>]+\.apk""",
             RegexOption.IGNORE_CASE
         )
-        return pattern.find(body)?.value
+        val matches = pattern.findAll(body).map { it.value }.toList()
+        if (matches.isEmpty()) return null
+        return if (preferUniversal) {
+            matches.firstOrNull { it.contains("universal", ignoreCase = true) }
+                ?: matches.first()
+        } else {
+            matches.firstOrNull { it.contains("oppo", ignoreCase = true) }
+                ?: matches.firstOrNull { !it.contains("universal", ignoreCase = true) }
+                ?: matches.first()
+        }
     }
 
     /**

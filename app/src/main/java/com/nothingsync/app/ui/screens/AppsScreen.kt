@@ -177,7 +177,7 @@ fun AppsScreen(
                             )
                             Spacer(modifier = Modifier.height(3.dp))
                             Text(
-                                text = "Enable NothingSync in Notification Access so Android keeps app flash alerts alive on ColorOS 11.",
+                                text = "Enable NothingSync in Notification Access so Android binds and keeps app alerts alive reliably.",
                                 fontSize = 12.sp,
                                 color = NothingColors.TextSecondary
                             )
@@ -203,7 +203,29 @@ fun AppsScreen(
             }
         }
 
-        // 1. Smart Guards Card
+        // 1. Minimal Beat-Synced Screen Effects Card (TOP of screen — immediately visible!)
+        item(key = "screen_effects_card") {
+            ScreenEffectsSelectorCard(
+                guards = guards,
+                canDrawOverlays = canDrawOverlays,
+                onSelectMode = { mode -> onUpdateGuards { it.copy(notifOutputMode = mode) } },
+                onSelectStyle = { style ->
+                    onUpdateGuards { current ->
+                        val nextMode = if (current.notifOutputMode == NotifOutputMode.FLASH_ONLY) {
+                            NotifOutputMode.SCREEN_ONLY
+                        } else {
+                            current.notifOutputMode
+                        }
+                        current.copy(notifOutputMode = nextMode, screenEffectStyle = style)
+                    }
+                },
+                onSelectColor = { color -> onUpdateGuards { it.copy(screenEffectColor = color) } },
+                onPreviewEffect = onPreviewScreenEffect,
+                onGrantOverlay = onOpenOverlayPermission
+            )
+        }
+
+        // 2. Smart Guards Card
         item(key = "smart_guards") {
             NothingCard {
                 NothingSectionHeader(title = "SMART GUARDS & TRIGGERS")
@@ -212,7 +234,7 @@ fun AppsScreen(
                 GuardToggleRow(
                     icon = Icons.Rounded.PhoneInTalk,
                     title = "Incoming Call Flash Sync",
-                    subtitle = "Zero-idle-drain BroadcastReceiver for phone rings",
+                    subtitle = "3-layer screen-off wake (Broadcast + Listener + Call Notif)",
                     checked = guards.callSyncEnabled,
                     onCheckedChange = { enabled -> onUpdateGuards { it.copy(callSyncEnabled = enabled) } }
                 )
@@ -221,7 +243,7 @@ fun AppsScreen(
 
                 GuardToggleRow(
                     icon = Icons.Rounded.NotificationsActive,
-                    title = "App Notification Flash Sync",
+                    title = "App Notification Alerts",
                     subtitle = "OS-bound NotificationListener for selected apps",
                     checked = guards.notifSyncEnabled,
                     onCheckedChange = { enabled -> onUpdateGuards { it.copy(notifSyncEnabled = enabled) } }
@@ -231,8 +253,8 @@ fun AppsScreen(
 
                 GuardToggleRow(
                     icon = Icons.Rounded.ScreenLockPortrait,
-                    title = "Screen-Off Only (Notifications)",
-                    subtitle = "Skip notification flash while screen is awake",
+                    title = "Screen-Off Only (Rear Flash)",
+                    subtitle = "Skip rear flashlight for notifications while screen is awake",
                     checked = guards.screenOffOnlyNotifications,
                     onCheckedChange = { enabled ->
                         onUpdateGuards { it.copy(screenOffOnlyNotifications = enabled) }
@@ -243,8 +265,8 @@ fun AppsScreen(
 
                 GuardToggleRow(
                     icon = Icons.Rounded.Sensors,
-                    title = "Pocket Mode",
-                    subtitle = "Proximity sensor check skips flash in pocket or face-down",
+                    title = "Pocket / Face-Down Guard",
+                    subtitle = "OFF by default — turn ON only in pocket (blocks flash if phone is face-down!)",
                     checked = guards.pocketModeEnabled,
                     onCheckedChange = { enabled -> onUpdateGuards { it.copy(pocketModeEnabled = enabled) } }
                 )
@@ -254,7 +276,7 @@ fun AppsScreen(
                 GuardToggleRow(
                     icon = Icons.Rounded.DarkMode,
                     title = "Quiet Hours (DND)",
-                    subtitle = "Silence all LED flash sync between ${guards.formatStartTime()} and ${guards.formatEndTime()}",
+                    subtitle = "Silence all alerts between ${guards.formatStartTime()} and ${guards.formatEndTime()}",
                     checked = guards.quietHoursEnabled,
                     onCheckedChange = { enabled -> onUpdateGuards { it.copy(quietHoursEnabled = enabled) } }
                 )
@@ -282,7 +304,7 @@ fun AppsScreen(
             }
         }
 
-        // 2. Notification Tone Pattern Picker Card
+        // 3. Notification Tone Pattern Picker Card
         item(key = "notif_pattern_card") {
             NothingCard {
                 Row(
@@ -382,19 +404,6 @@ fun AppsScreen(
                     }
                 }
             }
-        }
-
-        // 2B. Minimal Beat-Synced Screen Effects Card (No-Flash Mode + Top & Edge Styles)
-        item(key = "screen_effects_card") {
-            ScreenEffectsSelectorCard(
-                guards = guards,
-                canDrawOverlays = canDrawOverlays,
-                onSelectMode = { mode -> onUpdateGuards { it.copy(notifOutputMode = mode) } },
-                onSelectStyle = { style -> onUpdateGuards { it.copy(screenEffectStyle = style) } },
-                onSelectColor = { color -> onUpdateGuards { it.copy(screenEffectColor = color) } },
-                onPreviewEffect = onPreviewScreenEffect,
-                onGrantOverlay = onOpenOverlayPermission
-            )
         }
 
         // 3. Installed Apps Header & Search
@@ -732,171 +741,169 @@ private fun ScreenEffectsSelectorCard(
             }
         }
 
-        if (usesScreen) {
-            Spacer(modifier = Modifier.height(10.dp))
+        Spacer(modifier = Modifier.height(10.dp))
 
-            if (!canDrawOverlays) {
-                Surface(
-                    onClick = onGrantOverlay,
-                    shape = RoundedCornerShape(10.dp),
-                    color = NothingColors.NothingRedDim,
-                    border = BorderStroke(1.dp, NothingColors.NothingRed),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            text = "Grant 'Display over other apps' for screen effects",
-                            fontSize = 11.sp,
-                            color = NothingColors.TextPrimary,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = "ALLOW",
-                            fontFamily = FontFamily.Monospace,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 10.sp,
-                            color = NothingColors.NothingRed
-                        )
-                    }
-                }
-                Spacer(modifier = Modifier.height(10.dp))
-            }
-
-            // TOP EFFECTS ROW
-            Text(
-                text = "TOP EFFECTS (NOTCH / STATUS STRIP)",
-                fontFamily = FontFamily.Monospace,
-                fontWeight = FontWeight.Bold,
-                fontSize = 9.sp,
-                letterSpacing = 1.2.sp,
-                color = NothingColors.TextMuted
-            )
-            Spacer(modifier = Modifier.height(6.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                topStyles.forEach { style ->
-                    EffectStyleTile(
-                        style = style,
-                        color = guards.screenEffectColor,
-                        selected = guards.screenEffectStyle == style,
-                        modifier = Modifier.weight(1f),
-                        onClick = { onSelectStyle(style) }
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            // EDGE EFFECTS ROW
-            Text(
-                text = "EDGE EFFECTS (SCREEN BEZELS)",
-                fontFamily = FontFamily.Monospace,
-                fontWeight = FontWeight.Bold,
-                fontSize = 9.sp,
-                letterSpacing = 1.2.sp,
-                color = NothingColors.TextMuted
-            )
-            Spacer(modifier = Modifier.height(6.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                edgeStyles.forEach { style ->
-                    EffectStyleTile(
-                        style = style,
-                        color = guards.screenEffectColor,
-                        selected = guards.screenEffectStyle == style,
-                        modifier = Modifier.weight(1f),
-                        onClick = { onSelectStyle(style) }
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(10.dp))
-            DotMatrixDivider()
-            Spacer(modifier = Modifier.height(10.dp))
-
-            // Color Selector + Preview Screen Effect (No Flash) Button
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+        if (!canDrawOverlays) {
+            Surface(
+                onClick = onGrantOverlay,
+                shape = RoundedCornerShape(10.dp),
+                color = NothingColors.NothingRedDim,
+                border = BorderStroke(1.dp, NothingColors.NothingRed),
+                modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    ScreenEffectColor.entries.forEach { c ->
-                        val active = guards.screenEffectColor == c
-                        Surface(
-                            onClick = { onSelectColor(c) },
-                            shape = RoundedCornerShape(10.dp),
-                            color = if (active) NothingColors.CardElevated else NothingColors.Background,
-                            border = BorderStroke(
-                                1.dp,
-                                if (active) NothingColors.TextPrimary else NothingColors.Border
-                            )
+                    Text(
+                        text = "Grant 'Display over other apps' for screen effects",
+                        fontSize = 11.sp,
+                        color = NothingColors.TextPrimary,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "ALLOW",
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 10.sp,
+                        color = NothingColors.NothingRed
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+        }
+
+        // TOP EFFECTS ROW
+        Text(
+            text = "TOP EFFECTS (NOTCH / CAMERA CUTOUT)",
+            fontFamily = FontFamily.Monospace,
+            fontWeight = FontWeight.Bold,
+            fontSize = 9.sp,
+            letterSpacing = 1.2.sp,
+            color = NothingColors.TextMuted
+        )
+        Spacer(modifier = Modifier.height(6.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            topStyles.forEach { style ->
+                EffectStyleTile(
+                    style = style,
+                    color = guards.screenEffectColor,
+                    selected = usesScreen && guards.screenEffectStyle == style,
+                    modifier = Modifier.weight(1f),
+                    onClick = { onSelectStyle(style) }
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        // EDGE EFFECTS ROW
+        Text(
+            text = "EDGE EFFECTS (SCREEN BEZELS)",
+            fontFamily = FontFamily.Monospace,
+            fontWeight = FontWeight.Bold,
+            fontSize = 9.sp,
+            letterSpacing = 1.2.sp,
+            color = NothingColors.TextMuted
+        )
+        Spacer(modifier = Modifier.height(6.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            edgeStyles.forEach { style ->
+                EffectStyleTile(
+                    style = style,
+                    color = guards.screenEffectColor,
+                    selected = usesScreen && guards.screenEffectStyle == style,
+                    modifier = Modifier.weight(1f),
+                    onClick = { onSelectStyle(style) }
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+        DotMatrixDivider()
+        Spacer(modifier = Modifier.height(10.dp))
+
+        // Color Selector + Preview Screen Effect (No Flash) Button
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                ScreenEffectColor.entries.forEach { c ->
+                    val active = guards.screenEffectColor == c
+                    Surface(
+                        onClick = { onSelectColor(c) },
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (active) NothingColors.CardElevated else NothingColors.Background,
+                        border = BorderStroke(
+                            1.dp,
+                            if (active) NothingColors.TextPrimary else NothingColors.Border
+                        )
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(9.dp)
-                                        .clip(CircleShape)
-                                        .background(Color(c.primaryArgb))
-                                        .border(
-                                            1.dp,
-                                            if (c == ScreenEffectColor.RED_WHITE) Color(c.secondaryArgb) else Color.Transparent,
-                                            CircleShape
-                                        )
-                                )
-                                Spacer(modifier = Modifier.width(5.dp))
-                                Text(
-                                    text = c.label,
-                                    fontFamily = FontFamily.Monospace,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 9.sp,
-                                    color = if (active) NothingColors.TextPrimary else NothingColors.TextMuted
-                                )
-                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(9.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(c.primaryArgb))
+                                    .border(
+                                        1.dp,
+                                        if (c == ScreenEffectColor.RED_WHITE) Color(c.secondaryArgb) else Color.Transparent,
+                                        CircleShape
+                                    )
+                            )
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text(
+                                text = c.label,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 9.sp,
+                                color = if (active) NothingColors.TextPrimary else NothingColors.TextMuted
+                            )
                         }
                     }
                 }
+            }
 
-                Surface(
-                    onClick = onPreviewEffect,
-                    shape = RoundedCornerShape(10.dp),
-                    color = NothingColors.NothingRed
+            Surface(
+                onClick = onPreviewEffect,
+                shape = RoundedCornerShape(10.dp),
+                color = NothingColors.NothingRed
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.AutoAwesome,
-                            contentDescription = "Preview screen effect without flash",
-                            tint = NothingColors.TextPrimary,
-                            modifier = Modifier.size(13.dp)
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(
-                            text = "PREVIEW",
-                            fontFamily = FontFamily.Monospace,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 10.sp,
-                            letterSpacing = 0.8.sp,
-                            color = NothingColors.TextPrimary
-                        )
-                    }
+                    Icon(
+                        imageVector = Icons.Rounded.AutoAwesome,
+                        contentDescription = "Preview screen effect without flash",
+                        tint = NothingColors.TextPrimary,
+                        modifier = Modifier.size(13.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = "PREVIEW",
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 10.sp,
+                        letterSpacing = 0.8.sp,
+                        color = NothingColors.TextPrimary
+                    )
                 }
             }
         }

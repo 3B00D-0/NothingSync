@@ -133,6 +133,7 @@ private fun NothingSyncRoot(
     val isTorchLit by viewModel.isTorchLit.collectAsState()
     val sensitivity by viewModel.sensitivity.collectAsState()
     val syncOffsetMs by viewModel.syncOffsetMs.collectAsState()
+    val lastTriggerDiagnostic by viewModel.lastTriggerDiagnostic.collectAsState()
     val excludeFromRecents by viewModel.excludeFromRecents.collectAsState()
     val timelines by viewModel.timelines.collectAsState()
     val guards by viewModel.guards.collectAsState()
@@ -205,6 +206,16 @@ private fun NothingSyncRoot(
         }
     }
 
+    // Runtime POST_NOTIFICATIONS permission launcher (Android 13+ / API 33+)
+    val postNotifPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        viewModel.refreshOppoSetupStatus()
+        if (!granted && !OppoSetupHelper.hasPostNotificationsPermission(context)) {
+            OppoSetupHelper.openAppNotificationSettings(context)
+        }
+    }
+
     Scaffold(
         modifier = Modifier
             .fillMaxSize()
@@ -226,6 +237,7 @@ private fun NothingSyncRoot(
             NothingTopBar(
                 isTorchLit = isTorchLit,
                 isPreviewPlaying = playingToneId != null,
+                oemBadgeLabel = oppoStatus.deviceProfile.badgeShort,
                 setupReadyCount = oppoStatus.completedCount,
                 setupTotalCount = oppoStatus.totalRequiredCount,
                 hasPendingUpdate = hasPendingUpdate,
@@ -319,12 +331,24 @@ private fun NothingSyncRoot(
                     status = oppoStatus,
                     isNotifListenerBound = isNotifListenerBound,
                     excludeFromRecents = excludeFromRecents,
+                    lastTriggerDiagnostic = lastTriggerDiagnostic,
                     updateState = updateState,
                     onRequestPhoneState = {
                         if (OppoSetupHelper.hasReadPhoneState(context)) {
                             OppoSetupHelper.openAppDetailsSettings(context)
                         } else {
                             phonePermissionLauncher.launch(Manifest.permission.READ_PHONE_STATE)
+                        }
+                    },
+                    onRequestPostNotifications = {
+                        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                            if (OppoSetupHelper.hasPostNotificationsPermission(context)) {
+                                OppoSetupHelper.openAppNotificationSettings(context)
+                            } else {
+                                postNotifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            }
+                        } else {
+                            OppoSetupHelper.openAppNotificationSettings(context)
                         }
                     },
                     onOpenWriteSettings = { OppoSetupHelper.openWriteSettings(context) },
@@ -348,6 +372,7 @@ private fun NothingSyncRoot(
 private fun NothingTopBar(
     isTorchLit: Boolean,
     isPreviewPlaying: Boolean,
+    oemBadgeLabel: String,
     setupReadyCount: Int,
     setupTotalCount: Int,
     hasPendingUpdate: Boolean,
@@ -422,7 +447,7 @@ private fun NothingTopBar(
                 )
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
-                    text = if (hasPendingUpdate) "UPDATE" else "OPPO $setupReadyCount/$setupTotalCount",
+                    text = if (hasPendingUpdate) "UPDATE" else "$oemBadgeLabel $setupReadyCount/$setupTotalCount",
                     fontFamily = FontFamily.Monospace,
                     fontWeight = FontWeight.Bold,
                     fontSize = 10.sp,

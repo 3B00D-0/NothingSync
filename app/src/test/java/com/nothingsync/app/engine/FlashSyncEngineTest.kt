@@ -135,6 +135,39 @@ class FlashSyncEngineTest {
     }
 
     @Test
+    fun timelineNormalizerV4_radiateRapidStaccatoPulsesInsteadOfContinuousBeam() {
+        // Simulate Nothing "Radiate" rapid staccato burst: 10 beats of 40ms separated by 20ms dips
+        val energy = FloatArray(70) { 0.01f }
+        for (beat in 0 until 10) {
+            val base = 2 + beat * 3 // 60ms period (40ms beat + 20ms dip)
+            energy[base] = 0.85f
+            energy[base + 1] = 0.90f
+            energy[base + 2] = 0.08f
+        }
+        val segments = TimelineNormalizer.buildSegmentsFromRmsWindows(
+            rmsValues = energy,
+            windowMs = TimelineNormalizer.RMS_WINDOW_MS,
+            sensitivity = Sensitivity.MEDIUM,
+            minIntervalMs = TimelineNormalizer.MIN_SWITCH_INTERVAL_MS
+        )
+        val onCount = segments.count { it.on }
+        assertTrue("Expected rapid Radiate burst to blink multiple times instead of staying solid ON, got $onCount ($segments)", onCount >= 4)
+        segments.forEach { seg ->
+            assertTrue("All segments must obey >= 45ms floor, got $seg", seg.durationMs >= 45L)
+        }
+    }
+
+    @Test
+    fun oggGlyphParser_decodesBundledStudioToneModeAMetadata() {
+        val studioFile = java.io.File("src/main/assets/ringtones/studio_calls/01_nothing_pulse.ogg")
+        if (studioFile.exists()) {
+            val parsed = OggGlyphParser.parseGlyphTimeline(studioFile.readBytes(), Sensitivity.MEDIUM)
+            assertNotNull("Bundled Studio tone must contain valid Mode A AUTHOR Glyph metadata", parsed)
+            assertTrue("Expected >= 15 exact Mode A Glyph pulses, got ${parsed!!.count { it.on }}", parsed.count { it.on } >= 15)
+        }
+    }
+
+    @Test
     fun enforceMinSwitchInterval_eliminatesSub45msGlitches() {
         val glitchy = listOf(
             FlashSegment(true, 15L),
@@ -177,19 +210,52 @@ class FlashSyncEngineTest {
         assertEquals(0, com.nothingsync.app.util.UpdateManager.compareSemVer("v1.1.0", "1.1.0"))
         assertTrue(com.nothingsync.app.util.UpdateManager.compareSemVer("1.0.9", "1.1.0") < 0)
 
-        val trusted = com.nothingsync.app.util.UpdateManager.extractApkUrlFromBody(
-            "Download: [APK](https://raw.githubusercontent.com/3B00D-0/NothingSync/releases/NothingSync-v1.2.0.apk)",
-            expectedRepoSlug = "3B00D-0/NothingSync"
+        val multiReleaseBody = """
+            - [Universal](https://raw.githubusercontent.com/3B00D-0/NothingSync/releases/NothingSync-v1.2.0-Universal.apk)
+            - [Oppo F11](https://raw.githubusercontent.com/3B00D-0/NothingSync/releases/NothingSync-v1.2.0-OppoF11.apk)
+        """.trimIndent()
+        assertEquals(
+            "https://raw.githubusercontent.com/3B00D-0/NothingSync/releases/NothingSync-v1.2.0-Universal.apk",
+            com.nothingsync.app.util.UpdateManager.extractApkUrlFromBody(
+                multiReleaseBody,
+                expectedRepoSlug = "3B00D-0/NothingSync",
+                preferUniversal = true
+            )
         )
         assertEquals(
-            "https://raw.githubusercontent.com/3B00D-0/NothingSync/releases/NothingSync-v1.2.0.apk",
-            trusted
+            "https://raw.githubusercontent.com/3B00D-0/NothingSync/releases/NothingSync-v1.2.0-OppoF11.apk",
+            com.nothingsync.app.util.UpdateManager.extractApkUrlFromBody(
+                multiReleaseBody,
+                expectedRepoSlug = "3B00D-0/NothingSync",
+                preferUniversal = false
+            )
         )
         val untrusted = com.nothingsync.app.util.UpdateManager.extractApkUrlFromBody(
-            "Download: https://evil.example.com/NothingSync-v1.2.0.apk",
-            expectedRepoSlug = "3B00D-0/NothingSync"
+            "Download: https://evil.example.com/NothingSync-v1.2.0-Universal.apk",
+            expectedRepoSlug = "3B00D-0/NothingSync",
+            preferUniversal = true
         )
         assertNull(untrusted)
+    }
+
+    @Test
+    fun deviceOemDetector_profilesMajorAndroidBrandsAccurately() {
+        val oppo = com.nothingsync.app.util.OppoSetupHelper.detectDeviceProfile("OPPO", "OPPO", "CPH1911", "11", 30)
+        assertEquals(com.nothingsync.app.util.OemFamily.OPPO_REALME, oppo.family)
+        assertTrue(oppo.requiresOemAutoLaunch)
+        assertEquals(300, oppo.recommendedCallDelayMs)
+
+        val samsung = com.nothingsync.app.util.OppoSetupHelper.detectDeviceProfile("samsung", "samsung", "SM-S928B", "14", 34)
+        assertEquals(com.nothingsync.app.util.OemFamily.SAMSUNG, samsung.family)
+        assertEquals("SAMSUNG", samsung.badgeShort)
+
+        val xiaomi = com.nothingsync.app.util.OppoSetupHelper.detectDeviceProfile("Xiaomi", "Redmi", "Redmi Note 13", "14", 34)
+        assertEquals(com.nothingsync.app.util.OemFamily.XIAOMI, xiaomi.family)
+
+        val pixel = com.nothingsync.app.util.OppoSetupHelper.detectDeviceProfile("Google", "google", "Pixel 8", "15", 35)
+        assertEquals(com.nothingsync.app.util.OemFamily.STOCK_GENERIC, pixel.family)
+        assertEquals("PIXEL", pixel.badgeShort)
+        assertFalse(pixel.requiresOemAutoLaunch)
     }
 
     private fun compressToNothingAuthorTag(csv: String): String {

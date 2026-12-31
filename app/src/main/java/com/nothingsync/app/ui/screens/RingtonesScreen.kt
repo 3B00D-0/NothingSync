@@ -341,8 +341,9 @@ fun RingtonesScreen(
                     OffsetStepChip(label = "-25MS") {
                         onSyncOffsetChange(syncOffsetMs - 25)
                     }
-                    OffsetStepChip(label = "DEFAULT (+${PreferencesStore.DEFAULT_SYNC_OFFSET_MS}MS)") {
-                        onSyncOffsetChange(PreferencesStore.DEFAULT_SYNC_OFFSET_MS)
+                    val recommendedDelay = com.nothingsync.app.util.OppoSetupHelper.detectDeviceProfile().recommendedCallDelayMs
+                    OffsetStepChip(label = "DEFAULT (+${recommendedDelay}MS)") {
+                        onSyncOffsetChange(recommendedDelay)
                     }
                     OffsetStepChip(label = "+25MS") {
                         onSyncOffsetChange(syncOffsetMs + 25)

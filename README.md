@@ -7,15 +7,15 @@
 
 # NOTHING<span style="color:#D71921">SYNC</span>
 
-**Bring Nothing Phone Glyph-style rhythm-synced rear LED flash, ultra-minimal beat-synced screen effects, and full-res Nothing cloud wallpapers to standard Android phones — engineered from the ground up for Oppo F11 (ColorOS 11 / Android 11) with zero microphone usage and near-zero idle battery drain.**
+**Bring Nothing Phone Glyph-style rhythm-synced rear LED flash, ultra-minimal beat-synced screen effects, and full-res Nothing cloud wallpapers to ANY Android phone (Android 8.0–15+: Samsung, Xiaomi/Redmi, Pixel, OnePlus, Realme, Vivo, Honor, Motorola & Oppo) — with zero microphone usage and near-zero idle battery drain.**
 
 <p>
   <a href="https://github.com/3B00D-0/NothingSync/releases/latest">
     <img src="https://img.shields.io/github/v/release/3B00D-0/NothingSync?style=for-the-badge&logo=android&logoColor=white&color=D71921&labelColor=161616" alt="Latest Release" />
   </a>
+  <img src="https://img.shields.io/badge/Android-8.0%20to%2015%2B%20Universal-22C55E?style=for-the-badge&logo=android&logoColor=white&labelColor=161616" alt="Android 8 to 15+ Universal" />
   <img src="https://img.shields.io/badge/Kotlin-2.0.21-7F52FF?style=for-the-badge&logo=kotlin&logoColor=white&labelColor=161616" alt="Kotlin" />
   <img src="https://img.shields.io/badge/Jetpack%20Compose-Material%203-4285F4?style=for-the-badge&logo=jetpackcompose&logoColor=white&labelColor=161616" alt="Jetpack Compose" />
-  <img src="https://img.shields.io/badge/Target-Android%2011%20%2F%20ColorOS%2011-22C55E?style=for-the-badge&logo=android&logoColor=white&labelColor=161616" alt="Android 11 / ColorOS 11" />
   <img src="https://img.shields.io/badge/Microphone-Zero%20Usage-FFFFFF?style=for-the-badge&labelColor=161616" alt="Zero Mic" />
   <a href="LICENSE">
     <img src="https://img.shields.io/badge/License-MIT-9E9E9E?style=for-the-badge&labelColor=161616" alt="MIT License" />
@@ -23,7 +23,7 @@
 </p>
 
 <p>
-  <a href="#-download--in-app-updates"><b>⬇️ Download APK</b></a> •
+  <a href="#-download--in-app-updates"><b>⬇️ Download Universal APK</b></a> •
   <a href="#-ui-preview"><b>📱 UI Preview</b></a> •
   <a href="#-minimal-screen-effects-no-flash-mode"><b>✨ Screen Effects</b></a> •
   <a href="#-nothing-cloud-wallpapers"><b>🖼️ Wallpapers</b></a> •
@@ -37,18 +37,19 @@
 
 ## ✨ Why NothingSync?
 
-Most Android flash alert apps either blink on a dull fixed timer, burn battery with a live microphone listener, or get killed by ColorOS within minutes. **NothingSync** takes a clean, hardware-first engineering approach:
+Most Android flash alert apps either blink on a dull fixed timer, burn battery with a live microphone listener, or get killed by ColorOS / MIUI / One UI within minutes. **NothingSync** takes a clean, hardware-first engineering approach:
 
 | Feature | How NothingSync Solves It |
 | :--- | :--- |
-| 🎵 **Dual-Mode 20ms Beat Engine (DSP v2)** | **Mode A** decodes native Nothing OS `.ogg` `AUTHOR` Vorbis/Opus Glyph metadata (60Hz zlib CSV). **Mode B** decodes any `.mp3` / `.ogg` / `.wav` offline via `MediaExtractor` + `MediaCodec` into **20ms (50Hz) wideband RMS + high-frequency spectral-flux** envelopes with Schmitt-trigger hysteresis & onset re-triggering — **zero microphone permission**. |
-| 🎯 **Deterministic Real-Call Sync Delay** | Live Preview fires at exact **`0ms`** with local playback, while real incoming calls timestamp `PHONE_STATE_RINGING` and apply a calibrated **`INCOMING CALL DELAY`** (`0–1200ms`, default **`+300ms`**) minus startup latency so the flashlight locks tightly onto ColorOS's system ringtone start. |
-| ✨ **6 Minimal Beat-Synced Screen Effects (No-Flash)** | Pick **Flash**, **Screen Only** (zero flashlight), or **Both** for notifications. Includes **3 Top effects** (`Notch Halo`, `Top Dots`, `Mini Pill`) and **3 Edge effects** (`Side Lines`, `Corners`, `Edge Dots`) in **Red / White / Duo** — 100% click-through and non-intrusive. |
-| 🔒 **Anti-Swipe ColorOS 11 Survival** | **Hide from Recents** (`excludeFromRecents`, ON by default) prevents accidental swipe-aways from Recent Apps, reinforced by `SurvivalBootReceiver`, `onTaskRemoved()` instant alarm rebind, and a 15-minute `ListenerGuardianJobService`. Zero permanent background service drain. |
-| 🖼️ **On-Demand Full-Res Nothing Cloud Wallpapers** | Curated **1080×1920** Nothing OS wallpapers hosted directly in this repo and downloaded **only when you tap them** in the **`WALLS`** tab (keeping the APK slim) — with 1-tap **Home / Lock / Both** apply and **Save to Gallery**. |
-| 🛡️ **Multi-Layer Hardware LED Protection** | Uses low-current `CameraManager.setTorchMode()`, enforces a **45ms minimum switch floor**, inserts a **1.2s continuous-ON cooling breather**, and cuts off automatically at **`≥ 43°C`** battery temperature. |
-| 🔔 **76 Bundled Nothing OS 3.1 Tones + SAF Import** | Pre-loaded with Nothing OS 3.1 Ringtones, Notifications, Alarms & UI tones, custom `.mp3`/`.ogg` import via Storage Access Framework, and 1-tap system Ringtone / Notification assignment. |
-| 🔄 **1-Tap In-App GitHub Updater** | Built-in GitHub Releases updater downloads signed APKs and installs **in-place via `FileProvider`** — upgrade without uninstalling or losing your settings and permissions. |
+| 🎵 **Dual-Mode Beat Engine (DSP v4)** | **Mode A** decodes native Nothing OS `.ogg` `AUTHOR` Vorbis/Opus Glyph metadata (60Hz zlib CSV). **Mode B** decodes any `.mp3` / `.ogg` / `.wav` offline via `MediaExtractor` + `MediaCodec` using pure audible RMS silence gating, valley detection, and **staccato burst preservation** (so rapid tracks like *Radiate* pulse crisply ON-OFF instead of staying solid ON) — **zero microphone permission**. |
+| 🎯 **Hardware Audio-Head Preview + Call Sync** | Live Preview locks directly onto `MediaPlayer.currentPosition` (`CONTENT_TYPE_MUSIC`), while real incoming calls timestamp arrival and apply an OEM-aware **`INCOMING CALL DELAY`** (`0–1200ms`) minus startup latency. |
+| ✨ **6 Minimal Beat-Synced Screen Effects (No-Flash)** | Pick **Flash**, **Screen Only** (zero flashlight), or **Both** right at the top of **`APPS`**. Includes **3 Top effects** (`Notch Halo` with automatic `DisplayCutout` camera-hole alignment, `Top Dots`, `Mini Pill`) and **3 Edge effects** (`Side Lines`, `Corners`, `Edge Dots`) in **Red / White / Duo** — 100% click-through. |
+| 🔒 **3-Layer Screen-Off & Anti-Swipe Survival** | **Hide from Recents** (`excludeFromRecents`, ON by default) prevents accidental swipe-aways, reinforced by `SurvivalBootReceiver`, 15-min `ListenerGuardianJobService`, **3-layer incoming call wake** (`PhoneStateReceiver` + OS-bound `PhoneStateListener` + `CATEGORY_CALL` Dialer/WhatsApp/Telegram), and Android 14+ `shortService` compliance. |
+| 🌍 **Multi-OEM Universal Support (Android 8–15+)** | Auto-detects **Samsung One UI**, **Xiaomi MIUI/HyperOS**, **Oppo/Realme ColorOS**, **OnePlus OxygenOS**, **Vivo Funtouch**, **Huawei/Honor**, **Pixel**, and **Stock Android**, adapting setup shortcuts, camera cutout alignment, and Android 13+ permissions automatically. |
+| 🖼️ **On-Demand Full-Res Nothing Cloud Wallpapers** | Curated **1080×1920** Nothing OS wallpapers hosted directly in this repo and downloaded **only when you tap them** in the **`WALLS`** tab — with 1-tap **Home / Lock / Both** apply and **Save to Gallery**. |
+| 🛡️ **Multi-Layer Hardware LED Protection** | Uses low-current `CameraManager.setTorchMode()`, enforces a **45–55ms hardware switch floor**, adds a **1.2s continuous-ON cooling breather**, and cuts off automatically at **`≥ 43°C`** battery temperature. |
+| 🔔 **10 Studio Mode-A Tones + 76 Nothing OS 3.1 Tones** | Ships with **10 musical Studio-crafted tones** featuring embedded native Mode-A Glyph metadata alongside 76 original Nothing OS 3.1 tones, plus custom `.mp3`/`.ogg` SAF import and 1-tap system Ringtone / Notification assignment. |
+| 🔄 **1-Tap In-App GitHub Updater** | Edition-aware GitHub Releases updater downloads signed APKs directly and installs **in-place via `FileProvider`** — upgrade without uninstalling or losing your settings. |
 
 ---
 
@@ -142,24 +143,27 @@ Engineered so the rear camera LED on your Oppo F11 stays completely safe:
 
 ## ⬇️ Download & In-App Updates
 
-1. Download the latest APK from **[GitHub Releases](https://github.com/3B00D-0/NothingSync/releases/latest)**.
-2. Install on your Android device (`Android 8.0+`, optimized for **Oppo F11 / ColorOS 11**).
-3. For all future updates: open **NothingSync → `SETUP` → `APP UPDATE`** and tap **`CHECK` / `UPDATE`**. Updates install **in-place** without uninstalling or wiping your settings.
+| Edition | Best For | Target SDK | Direct Download |
+| :--- | :--- | :---: | :--- |
+| 🌍 **Universal (All Android Phones)** | **Samsung, Xiaomi/Redmi/POCO, Pixel, OnePlus, Realme, Vivo, Honor, Motorola, Nothing & Oppo** *(Android 8.0 – 15+)* | `API 34` | **[⬇️ Download NothingSync-v1.2.0-Universal.apk](https://raw.githubusercontent.com/3B00D-0/NothingSync/releases/NothingSync-v1.2.0-Universal.apk)** |
+| 📱 **Oppo F11 Dedicated** | **Oppo F11 / ColorOS 11** *(Android 11 optimized build)* | `API 30` | **[⬇️ Download NothingSync-v1.2.0-OppoF11.apk](https://raw.githubusercontent.com/3B00D-0/NothingSync/releases/NothingSync-v1.2.0-OppoF11.apk)** |
+
+- All releases & changelogs: **[GitHub Releases](https://github.com/3B00D-0/NothingSync/releases/latest)**
+- For all future updates: open **NothingSync → `SETUP` → `APP UPDATE`** and tap **`CHECK` / `UPDATE`**. Updates install **in-place** without uninstalling or wiping your settings.
 
 ---
 
-## 📲 Oppo F11 / ColorOS 11 Setup
+## 📲 Quick Device Setup (Multi-OEM)
 
-After installing, open the **`SETUP`** tab inside the app and complete the quick checklist:
+After installing, open the **`SETUP`** tab — NothingSync automatically detects your brand (**Samsung One UI, Xiaomi MIUI/HyperOS, Oppo ColorOS, Realme UI, OnePlus OxygenOS, Vivo, Honor/Huawei, or Pixel/Stock Android**) and adapts the checklist:
 
-1. **Anti-Swipe Protection (ON by default)** — keeps NothingSync hidden from Recent Apps so you can never swipe it away by mistake, backed by boot & 15-minute OS auto-rebind.
-2. **Phone State (`READ_PHONE_STATE`)** — wakes flash sync strictly on incoming calls.
-3. **Display Over Other Apps (`SYSTEM_ALERT_WINDOW`)** — enables the 6 minimal Top & Edge notification screen effects.
-4. **Modify System Settings (`WRITE_SETTINGS`)** — allows setting any Nothing tone as your system Ringtone or Notification sound.
-5. **Ignore Battery Optimization & Notification Access** — keeps `GlyphNotificationListener` reliably bound on ColorOS 11.
-6. **ColorOS Auto-Launch** — enable Auto-launch in Startup Manager for instant post-reboot readiness.
+1. **Anti-Swipe Protection (ON by default)** — keeps NothingSync hidden from Recent Apps so you never swipe it away by mistake, backed by boot & 15-minute OS auto-rebind.
+2. **Phone State (`READ_PHONE_STATE`) + Notification Access** — powers the **3-layer screen-off incoming call wake** (BroadcastReceiver + OS-bound `PhoneStateListener` + `CATEGORY_CALL` Dialer/WhatsApp/Telegram) and app notification alerts.
+3. **Post Notifications (`Android 13+`) & Ignore Battery Optimization** — guarantees instant wake-ups when the screen is off.
+4. **Display Over Other Apps (`SYSTEM_ALERT_WINDOW`)** — enables the 6 minimal Top & Edge beat-synced notification screen effects (auto-aligned to your front camera cutout!).
+5. **Modify System Settings (`WRITE_SETTINGS`)** — allows applying any Studio or Nothing tone as your system Ringtone / Notification sound.
 
-> **Sync Tip:** Live Preview syncs directly at `0ms`. If the flashlight starts slightly before or after your actual system ringtone on **real incoming calls**, adjust **`INCOMING CALL DELAY`** (`+300ms` default, `0–1200ms`) in the **`TONES`** tab until real calls hit the exact first beat.
+> **Face-Down Tip:** **Pocket / Face-Down Guard** is **OFF by default** so placing your phone face-down on a table to enjoy the rear LED flash works out of the box!
 
 ---
 
@@ -168,22 +172,28 @@ After installing, open the **`SETUP`** tab inside the app and complete the quick
 ```bash
 git clone https://github.com/3B00D-0/NothingSync.git
 cd NothingSync
-./gradlew testDebugUnitTest assembleDebug
+
+# Build Universal Edition (All Android 8.0–15+ devices, targetSdk 34)
+./gradlew testUniversalDebugUnitTest assembleUniversalDebug
+
+# Build Dedicated Oppo F11 Edition (Android 11 / ColorOS 11, targetSdk 30)
+./gradlew testOppoF11DebugUnitTest assembleOppoF11Debug
 ```
 
-The built APK is output to:
+Output APKs:
 ```
-app/build/outputs/apk/debug/app-debug.apk
+app/build/outputs/apk/universal/debug/app-universal-debug.apk
+app/build/outputs/apk/oppoF11/debug/app-oppoF11-debug.apk
 ```
 
 ### Tech Stack
 - **Language:** Kotlin `2.0.21` + Coroutines `1.8.1`
 - **UI:** Jetpack Compose (BOM `2024.09.03`) + Material 3 (Nothing OS `#0A0A0A` / `#161616` / `#D71921`)
-- **Audio & Hardware:** `MediaExtractor`, `MediaCodec`, `MediaPlayer`, `CameraManager` (`Camera2`), `WindowManager` Overlay, `WallpaperManager`, `Sensor.TYPE_PROXIMITY`, `JobScheduler`, `RingtoneManager`, `FileProvider`
-- **SDK Targets:** `minSdk = 26` • `targetSdk = 30` (Android 11 / ColorOS 11) • `compileSdk = 34`
+- **Audio & Hardware:** `MediaExtractor`, `MediaCodec`, `MediaPlayer`, `CameraManager` (`Camera2`), `DisplayCutout`, `WindowManager` Overlay, `WallpaperManager`, `Sensor.TYPE_PROXIMITY`, `JobScheduler`, `RingtoneManager`, `FileProvider`
+- **SDK Targets:** `minSdk = 26` • `targetSdk = 34` (Universal) / `targetSdk = 30` (Oppo F11) • `compileSdk = 34`
 
 ---
 
 <div align="center">
-  <sub>Built with precision for <b>Oppo F11 (ColorOS 11)</b> • Crafted in pure Nothing OS minimalism</sub>
+  <sub>Built for <b>All Android Phones (8.0–15+)</b> with dedicated <b>Oppo F11 (ColorOS 11)</b> support • Crafted in pure Nothing OS minimalism</sub>
 </div>

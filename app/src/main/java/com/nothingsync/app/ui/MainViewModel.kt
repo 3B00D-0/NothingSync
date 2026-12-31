@@ -48,6 +48,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val selectedNotifToneId: StateFlow<String> = prefs.selectedNotifToneId
     val sensitivity: StateFlow<Sensitivity> = prefs.sensitivity
     val syncOffsetMs: StateFlow<Int> = prefs.syncOffsetMs
+    val lastTriggerDiagnostic: StateFlow<String> = prefs.lastTriggerDiagnostic
     val excludeFromRecents: StateFlow<Boolean> = prefs.excludeFromRecents
     val guards: StateFlow<SmartGuardsConfig> = prefs.guards
     val enabledNotifPackages: StateFlow<Set<String>> = prefs.enabledNotifPackages

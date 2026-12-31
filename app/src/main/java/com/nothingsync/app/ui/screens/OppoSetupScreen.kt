@@ -64,8 +64,10 @@ fun OppoSetupScreen(
     status: OppoSetupStatus,
     isNotifListenerBound: Boolean,
     excludeFromRecents: Boolean,
+    lastTriggerDiagnostic: String,
     updateState: UpdateUiState,
     onRequestPhoneState: () -> Unit,
+    onRequestPostNotifications: () -> Unit,
     onOpenWriteSettings: () -> Unit,
     onOpenBatteryOptimization: () -> Unit,
     onOpenNotificationAccess: () -> Unit,
@@ -79,6 +81,7 @@ fun OppoSetupScreen(
     onInstallUpdate: () -> Unit
 ) {
     val allReady = status.completedCount == status.totalRequiredCount
+    val profile = status.deviceProfile
 
     LazyColumn(
         modifier = Modifier
@@ -99,7 +102,7 @@ fun OppoSetupScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "COLOROS 11 SURVIVAL CHECKLIST",
+                            text = "${profile.osLabel} SURVIVAL CHECKLIST",
                             fontFamily = FontFamily.Monospace,
                             fontWeight = FontWeight.Bold,
                             fontSize = 12.sp,
@@ -108,7 +111,7 @@ fun OppoSetupScreen(
                         )
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = "Oppo F11 • Android 11 (API 30) • Zero Idle Drain",
+                            text = profile.deviceSummary,
                             fontFamily = FontFamily.Monospace,
                             fontSize = 10.sp,
                             color = NothingColors.TextMuted
@@ -125,19 +128,12 @@ fun OppoSetupScreen(
 
                 Spacer(modifier = Modifier.height(12.dp))
 
-                // 5 LED Status Dots
-                val stepStates = listOf(
-                    status.hasPhoneStatePermission,
-                    status.canWriteSystemSettings,
-                    status.isBatteryOptimizationIgnored,
-                    status.isNotificationAccessEnabled,
-                    status.isAutoLaunchConfirmed
-                )
+                // Dynamic LED Status Segments matching required steps for this phone & Android version
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    stepStates.forEach { ready ->
+                    status.requiredSteps.forEach { ready ->
                         Box(
                             modifier = Modifier
                                 .weight(1f)
@@ -163,7 +159,7 @@ fun OppoSetupScreen(
         }
 
         item(key = "checklist_header") {
-            NothingSectionHeader(title = "REQUIRED PERMISSIONS & COLOROS RULES")
+            NothingSectionHeader(title = "REQUIRED PERMISSIONS & BACKGROUND RULES")
         }
 
         // 2. Checklist Items
@@ -178,11 +174,24 @@ fun OppoSetupScreen(
             )
         }
 
+        if (status.requiresPostNotifications) {
+            item(key = "check_post_notifications") {
+                ChecklistItemCard(
+                    title = "Post Notifications",
+                    tag = "ANDROID 13+",
+                    description = "Required on Android 13–15 so the short-lived flash service runs reliably during incoming calls and alerts.",
+                    isGranted = status.hasPostNotificationsPermission,
+                    actionLabel = if (status.hasPostNotificationsPermission) "GRANTED" else "ALLOW",
+                    onAction = onRequestPostNotifications
+                )
+            }
+        }
+
         item(key = "check_write_settings") {
             ChecklistItemCard(
                 title = "Modify System Settings",
                 tag = "WRITE_SETTINGS",
-                description = "Allows setting any Nothing tone directly as your Oppo F11 Ringtone or Notification sound.",
+                description = "Allows setting any Nothing tone directly as your device Ringtone or Notification sound.",
                 isGranted = status.canWriteSystemSettings,
                 actionLabel = if (status.canWriteSystemSettings) "ALLOWED" else "ALLOW",
                 onAction = onOpenWriteSettings
@@ -193,7 +202,7 @@ fun OppoSetupScreen(
             ChecklistItemCard(
                 title = "Ignore Battery Optimization",
                 tag = "DOZE EXEMPT",
-                description = "Prevents ColorOS Doze from delaying or blocking the rear LED flash when screen is off.",
+                description = "Prevents Android Doze and OEM battery savers from delaying or blocking LED pulses when the screen is off.",
                 isGranted = status.isBatteryOptimizationIgnored,
                 actionLabel = if (status.isBatteryOptimizationIgnored) "EXEMPT" else "ALLOW",
                 onAction = onOpenBatteryOptimization
@@ -211,97 +220,99 @@ fun OppoSetupScreen(
             )
         }
 
-        item(key = "check_oppo_autolaunch") {
-            NothingCard(
-                borderColor = if (status.isAutoLaunchConfirmed) NothingColors.Border else NothingColors.BorderStrong
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
+        if (profile.requiresOemAutoLaunch) {
+            item(key = "check_oppo_autolaunch") {
+                NothingCard(
+                    borderColor = if (status.isAutoLaunchConfirmed) NothingColors.Border else NothingColors.BorderStrong
                 ) {
-                    StatusLedDot(isGreen = status.isAutoLaunchConfirmed)
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        StatusLedDot(isGreen = status.isAutoLaunchConfirmed)
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = profile.autoLaunchTitle,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 14.sp,
+                                    color = NothingColors.TextPrimary
+                                )
+                                NothingBadge(text = profile.autoLaunchBadge)
+                            }
+                            Spacer(modifier = Modifier.height(3.dp))
+                            Text(
+                                text = profile.autoLaunchDescription,
+                                fontSize = 12.sp,
+                                lineHeight = 16.sp,
+                                color = NothingColors.TextSecondary
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Surface(
+                            onClick = onOpenOppoAutoLaunch,
+                            shape = RoundedCornerShape(10.dp),
+                            color = NothingColors.NothingRed
                         ) {
                             Text(
-                                text = "Oppo Auto-Launch",
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 14.sp,
-                                color = NothingColors.TextPrimary
+                                text = "OPEN",
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 10.sp,
+                                letterSpacing = 1.sp,
+                                color = NothingColors.TextPrimary,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
                             )
-                            NothingBadge(text = "COLOROS 11")
                         }
-                        Spacer(modifier = Modifier.height(3.dp))
-                        Text(
-                            text = "Enable Auto-launch in ColorOS Startup Manager (safely falls back to App Info if OEM blocks deep link).",
-                            fontSize = 12.sp,
-                            lineHeight = 16.sp,
-                            color = NothingColors.TextSecondary
-                        )
                     }
-                    Spacer(modifier = Modifier.width(10.dp))
-                    Surface(
-                        onClick = onOpenOppoAutoLaunch,
-                        shape = RoundedCornerShape(10.dp),
-                        color = NothingColors.NothingRed
-                    ) {
-                        Text(
-                            text = "OPEN",
-                            fontFamily = FontFamily.Monospace,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 10.sp,
-                            letterSpacing = 1.sp,
-                            color = NothingColors.TextPrimary,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-                        )
-                    }
-                }
 
-                Spacer(modifier = Modifier.height(10.dp))
-                DotMatrixDivider()
-                Spacer(modifier = Modifier.height(8.dp))
+                    Spacer(modifier = Modifier.height(10.dp))
+                    DotMatrixDivider()
+                    Spacer(modifier = Modifier.height(8.dp))
 
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable { onToggleAutoLaunchConfirmed(!status.isAutoLaunchConfirmed) }
-                        .padding(vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Box(
+                    Row(
                         modifier = Modifier
-                            .size(20.dp)
-                            .clip(RoundedCornerShape(5.dp))
-                            .background(
-                                if (status.isAutoLaunchConfirmed) NothingColors.StatusGreen else NothingColors.Background
-                            )
-                            .border(
-                                1.dp,
-                                if (status.isAutoLaunchConfirmed) NothingColors.StatusGreen else NothingColors.BorderStrong,
-                                RoundedCornerShape(5.dp)
-                            ),
-                        contentAlignment = Alignment.Center
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { onToggleAutoLaunchConfirmed(!status.isAutoLaunchConfirmed) }
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        if (status.isAutoLaunchConfirmed) {
-                            Icon(
-                                imageVector = Icons.Rounded.Check,
-                                contentDescription = null,
-                                tint = NothingColors.Background,
-                                modifier = Modifier.size(14.dp)
-                            )
+                        Box(
+                            modifier = Modifier
+                                .size(20.dp)
+                                .clip(RoundedCornerShape(5.dp))
+                                .background(
+                                    if (status.isAutoLaunchConfirmed) NothingColors.StatusGreen else NothingColors.Background
+                                )
+                                .border(
+                                    1.dp,
+                                    if (status.isAutoLaunchConfirmed) NothingColors.StatusGreen else NothingColors.BorderStrong,
+                                    RoundedCornerShape(5.dp)
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (status.isAutoLaunchConfirmed) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Check,
+                                    contentDescription = null,
+                                    tint = NothingColors.Background,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            }
                         }
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Text(
+                            text = profile.autoLaunchCheckLabel,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.sp,
+                            color = if (status.isAutoLaunchConfirmed) NothingColors.StatusGreen else NothingColors.TextSecondary
+                        )
                     }
-                    Spacer(modifier = Modifier.width(10.dp))
-                    Text(
-                        text = "Mark ColorOS Auto-launch as enabled",
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 11.sp,
-                        color = if (status.isAutoLaunchConfirmed) NothingColors.StatusGreen else NothingColors.TextSecondary
-                    )
                 }
             }
         }
@@ -363,11 +374,11 @@ fun OppoSetupScreen(
             }
         }
 
-        // 3. Visual Reminder: Lock App in Recent Apps
+        // 3. Visual Reminder: OEM Recents Lock Tip
         item(key = "recents_lock_guide") {
             NothingCard {
                 NothingSectionHeader(
-                    title = "FINAL STEP: LOCK IN RECENTS",
+                    title = "OPTIONAL TIP: LOCK IN RECENTS",
                     trailing = {
                         Icon(
                             imageVector = Icons.Rounded.Lock,
@@ -393,15 +404,15 @@ fun OppoSetupScreen(
                     ) {
                         StepBullet(
                             index = "01",
-                            text = "Open Recent Apps on your Oppo F11 (swipe up & hold, or tap square button)."
+                            text = "Keep Anti-Swipe Protection ON above so you never swipe NothingSync away by mistake."
                         )
                         StepBullet(
                             index = "02",
-                            text = "Tap the top-right ⋮ menu (or pull down on the NothingSync card) and select Lock."
+                            text = profile.recentsLockHint
                         )
                         StepBullet(
                             index = "03",
-                            text = "Confirm the padlock icon appears so ColorOS Clear All never kills NothingSync."
+                            text = "Background auto-rebind runs every 15 min & after reboot with zero idle drain."
                         )
                     }
                 }
@@ -469,6 +480,17 @@ fun OppoSetupScreen(
                         }
                     }
                 }
+                Spacer(modifier = Modifier.height(10.dp))
+                DotMatrixDivider()
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = "LAST TRIGGER: $lastTriggerDiagnostic",
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 10.sp,
+                    color = NothingColors.TextSecondary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
 
@@ -736,6 +758,11 @@ private fun AppUpdateCard(
                             color = NothingColors.TextPrimary
                         )
                         NothingBadge(text = "v${BuildConfig.VERSION_NAME}")
+                        NothingBadge(
+                            text = BuildConfig.EDITION_LABEL,
+                            textColor = NothingColors.TextMuted,
+                            borderColor = NothingColors.Border
+                        )
                     }
                     Text(
                         text = "github.com/${UpdateManager.repoSlug}",

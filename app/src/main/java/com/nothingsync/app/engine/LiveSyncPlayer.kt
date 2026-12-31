@@ -65,7 +65,7 @@ class LiveSyncPlayer(
             player.setAudioAttributes(
                 AudioAttributes.Builder()
                     .setUsage(AudioAttributes.USAGE_MEDIA)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
                     .build()
             )
             when (tone.source) {
@@ -106,7 +106,6 @@ class LiveSyncPlayer(
             }
 
             player.start()
-            val audioStartElapsed = SystemClock.elapsedRealtime()
 
             flashJob = scope.launch(Dispatchers.Default) {
                 try {
@@ -115,12 +114,40 @@ class LiveSyncPlayer(
                     var lastSwitchElapsed = 0L
                     var continuousOnStart = 0L
                     var breatherUntilElapsed = 0L
+                    // Anchor clock to MediaPlayer's actual AudioTrack playback head (eliminates MediaTek startup lead!)
+                    var anchoredElapsed = -1L
+                    var lastMpPos = -1L
+                    val startWall = SystemClock.elapsedRealtime()
 
                     while (isActive) {
                         val now = SystemClock.elapsedRealtime()
+                        val mpPos = try {
+                            if (player.isPlaying) player.currentPosition.toLong() else -1L
+                        } catch (_: Exception) {
+                            -1L
+                        }
+
+                        val audioPosMs = when {
+                            mpPos > 0L -> {
+                                // Smoothly re-anchor whenever MediaPlayer advances a hardware audio frame
+                                if (anchoredElapsed < 0L || mpPos != lastMpPos) {
+                                    lastMpPos = mpPos
+                                    anchoredElapsed = now - mpPos
+                                }
+                                (now - anchoredElapsed).coerceAtLeast(0L)
+                            }
+                            mpPos == 0L && (now - startWall) < 250L -> {
+                                // Hardware AudioTrack is still priming buffer — wait until sound actually starts!
+                                0L
+                            }
+                            else -> {
+                                if (anchoredElapsed < 0L) anchoredElapsed = now
+                                (now - anchoredElapsed).coerceAtLeast(0L)
+                            }
+                        }
+
                         val offsetMs = syncOffsetProvider().toLong()
-                        // Positive offset delays flash/effect to match Oppo F11 speaker pipeline latency
-                        val timelinePosMs = (now - audioStartElapsed) - offsetMs
+                        val timelinePosMs = audioPosMs - offsetMs
 
                         if (timelinePosMs >= totalMs) {
                             break
@@ -144,7 +171,7 @@ class LiveSyncPlayer(
                             }
                         }
 
-                        // Enforce 45ms minimum switch interval even when dragging the offset slider live
+                        // Enforce hardware switch floor cleanly
                         if (desiredOn != currentlyOn && (lastSwitchElapsed == 0L || now - lastSwitchElapsed >= TimelineNormalizer.MIN_SWITCH_INTERVAL_MS)) {
                             var transitioned = true
                             if (useTorch) {
@@ -160,14 +187,14 @@ class LiveSyncPlayer(
                             }
                             if (transitioned) {
                                 currentlyOn = desiredOn
-                                lastSwitchElapsed = now
+                                lastSwitchElapsed = SystemClock.elapsedRealtime()
                                 if (desiredOn) {
-                                    continuousOnStart = now
+                                    continuousOnStart = lastSwitchElapsed
                                 }
                             }
                         }
 
-                        delay(12L)
+                        delay(10L)
                     }
                 } finally {
                     if (useTorch) {

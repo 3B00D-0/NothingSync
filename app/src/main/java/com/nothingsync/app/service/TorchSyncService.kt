@@ -49,8 +49,24 @@ class TorchSyncService : Service() {
     override fun onCreate() {
         super.onCreate()
         ensureNotificationChannel(this)
-        // Promote immediately on Android 11 so startForegroundService never times out
-        startForeground(NOTIFICATION_ID, buildNotification("Preparing Glyph flash sync..."))
+        // Acquire immediate brief wake lock so screen-off deep sleep never stalls startup on ColorOS/MIUI
+        acquireBoundedWakeLock(10_000L)
+        // Promote immediately on Android 8–15 (API 34+ shortService compliant)
+        startForegroundCompat(buildNotification("Preparing Glyph flash sync..."))
+    }
+
+    override fun onTimeout(startId: Int) {
+        // Android 14+ shortService timeout safety guard: guarantee LED OFF & clean shutdown
+        stopAllAndFinish()
+    }
+
+    private fun startForegroundCompat(notification: Notification) {
+        val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_SHORT_SERVICE
+        } else {
+            0
+        }
+        androidx.core.app.ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, fgsType)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -68,8 +84,10 @@ class TorchSyncService : Service() {
                     EXTRA_RING_RECEIVED_ELAPSED,
                     SystemClock.elapsedRealtime()
                 )
-                startForeground(NOTIFICATION_ID, buildNotification("Incoming call • Glyph flash active"))
-                startCallFlashLoop(ringReceivedElapsed)
+                val isVoipCall = intent.getBooleanExtra(EXTRA_IS_VOIP_CALL, false)
+                val triggerSource = intent.getStringExtra(EXTRA_TRIGGER_SOURCE) ?: "Incoming Call"
+                startForegroundCompat(buildNotification("Incoming call • Glyph flash active"))
+                startCallFlashLoop(ringReceivedElapsed, isVoipCall, triggerSource)
                 return START_NOT_STICKY
             }
 
@@ -80,8 +98,8 @@ class TorchSyncService : Service() {
                 }
                 val bypassGuards = intent.getBooleanExtra(EXTRA_BYPASS_GUARDS, false)
                 val sourceLabel = intent.getStringExtra(EXTRA_SOURCE_LABEL) ?: "Notification"
-                startForeground(NOTIFICATION_ID, buildNotification("$sourceLabel • Glyph alert"))
-                startNotificationFlashOnce(bypassGuards = bypassGuards)
+                startForegroundCompat(buildNotification("$sourceLabel • Glyph alert"))
+                startNotificationFlashOnce(bypassGuards = bypassGuards, sourceLabel = sourceLabel)
                 return START_NOT_STICKY
             }
 
@@ -92,7 +110,11 @@ class TorchSyncService : Service() {
         }
     }
 
-    private fun startCallFlashLoop(ringReceivedElapsed: Long) {
+    private fun startCallFlashLoop(
+        ringReceivedElapsed: Long,
+        isVoipCall: Boolean,
+        triggerSource: String
+    ) {
         val generation = runGeneration.incrementAndGet()
         activeFlashJob?.cancel()
         isCallSyncRunning.set(true)
@@ -104,13 +126,20 @@ class TorchSyncService : Service() {
             acquireBoundedWakeLock(MAX_CALL_DURATION_MS + 5_000L)
             try {
                 val guards = app.preferencesStore.getSmartGuards()
-                if (!guards.callSyncEnabled || SmartGuardChecker.isInQuietHours(guards)) {
+                if (!guards.callSyncEnabled) {
+                    app.preferencesStore.recordLastTrigger("Call skipped: Call Sync OFF")
+                    return@launch
+                }
+                if (SmartGuardChecker.isInQuietHours(guards)) {
+                    app.preferencesStore.recordLastTrigger("Call skipped: Quiet Hours active")
                     return@launch
                 }
                 if (SmartGuardChecker.isDeviceTooHotForFlash(this@TorchSyncService)) {
+                    app.preferencesStore.recordLastTrigger("Call skipped: Battery >= 43°C thermal guard")
                     return@launch
                 }
                 if (guards.pocketModeEnabled && SmartGuardChecker.isPhoneInPocket(this@TorchSyncService, timeoutMs = 100L)) {
+                    app.preferencesStore.recordLastTrigger("Call skipped: Pocket/Face-Down Guard ON")
                     return@launch
                 }
 
@@ -119,7 +148,7 @@ class TorchSyncService : Service() {
                 val segments = resolveSegmentsFast(app, toneId, sensitivity)
 
                 // Deterministic real-call sync: subtract service startup & proximity check latency
-                // so flash fires at the exact calibrated millisecond after PHONE_STATE_RINGING.
+                // so flash fires at the exact calibrated millisecond after incoming ring arrival.
                 val targetStartDelayMs = app.preferencesStore.getSyncOffsetMs().toLong()
                 val alreadyElapsed = SystemClock.elapsedRealtime() - ringReceivedElapsed
                 val remainingDelay = targetStartDelayMs - alreadyElapsed
@@ -127,11 +156,23 @@ class TorchSyncService : Service() {
                     delay(remainingDelay)
                 }
 
+                app.preferencesStore.recordLastTrigger("Call flash LIVE ($triggerSource)")
+
+                // Dual-SIM safe ringing watchdog: only use TelephonyManager/AudioManager to stop
+                // if the system confirmed RINGING at least once (avoids SIM-2/VoIP false abort at t=0!)
+                var observedSystemRinging = !isVoipCall && isSystemActivelyRinging()
                 val serviceStartMs = SystemClock.elapsedRealtime()
                 while (isActive && generation == runGeneration.get()) {
                     val elapsedTotal = SystemClock.elapsedRealtime() - serviceStartMs
                     if (elapsedTotal >= MAX_CALL_DURATION_MS) break
-                    if (!isPhoneStillRingingSafe()) break
+                    if (!isVoipCall) {
+                        val ringingNow = isSystemActivelyRinging()
+                        if (ringingNow) {
+                            observedSystemRinging = true
+                        } else if (observedSystemRinging) {
+                            break
+                        }
+                    }
 
                     runTimelinePass(
                         torch = torch,
@@ -145,7 +186,7 @@ class TorchSyncService : Service() {
                     // Brief rhythmic breath before looping if the tone didn't end with OFF
                     if (isActive && generation == runGeneration.get()) {
                         torch.setTorch(false)
-                        if (!isPhoneStillRingingSafe()) break
+                        if (!isVoipCall && observedSystemRinging && !isSystemActivelyRinging()) break
                         delay(80L)
                     }
                 }
@@ -161,7 +202,7 @@ class TorchSyncService : Service() {
         }
     }
 
-    private fun startNotificationFlashOnce(bypassGuards: Boolean) {
+    private fun startNotificationFlashOnce(bypassGuards: Boolean, sourceLabel: String) {
         val generation = runGeneration.incrementAndGet()
         activeFlashJob?.cancel()
 
@@ -307,18 +348,28 @@ class TorchSyncService : Service() {
     }
 
     /**
-     * Secondary ColorOS safety check: verifies TelephonyManager still reports RINGING
-     * so even if a system IDLE broadcast is delayed, the torch still stops automatically.
+     * Dual-SIM & OEM safe ringing state check: checks BOTH TelephonyManager.callState AND
+     * AudioManager.MODE_RINGTONE so SIM-2 rings on MediaTek phones are detected accurately.
      */
     @Suppress("DEPRECATION")
-    private fun isPhoneStillRingingSafe(): Boolean {
-        if (!OppoSetupHelper.hasReadPhoneState(this)) return true
-        return try {
-            val tm = getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager ?: return true
-            tm.callState == TelephonyManager.CALL_STATE_RINGING
-        } catch (_: Exception) {
-            true
+    private fun isSystemActivelyRinging(): Boolean {
+        val tmRinging = if (OppoSetupHelper.hasReadPhoneState(this)) {
+            try {
+                val tm = getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
+                tm?.callState == TelephonyManager.CALL_STATE_RINGING
+            } catch (_: Exception) {
+                false
+            }
+        } else {
+            false
         }
+        val audioRinging = try {
+            val am = getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager
+            am?.mode == android.media.AudioManager.MODE_RINGTONE
+        } catch (_: Exception) {
+            false
+        }
+        return tmRinging || audioRinging
     }
 
     private fun stopAllAndFinish() {
@@ -434,6 +485,8 @@ class TorchSyncService : Service() {
         private const val EXTRA_BYPASS_GUARDS = "extra_bypass_guards"
         private const val EXTRA_SOURCE_LABEL = "extra_source_label"
         private const val EXTRA_RING_RECEIVED_ELAPSED = "extra_ring_received_elapsed"
+        private const val EXTRA_IS_VOIP_CALL = "extra_is_voip_call"
+        private const val EXTRA_TRIGGER_SOURCE = "extra_trigger_source"
 
         private const val MAX_CALL_DURATION_MS = 60_000L
         private const val MAX_NOTIF_DURATION_MS = 5_000L
@@ -467,10 +520,14 @@ class TorchSyncService : Service() {
 
         fun createCallSyncIntent(
             context: Context,
-            ringReceivedElapsed: Long = SystemClock.elapsedRealtime()
+            ringReceivedElapsed: Long = SystemClock.elapsedRealtime(),
+            isVoipCall: Boolean = false,
+            triggerSource: String = "Incoming Call"
         ): Intent = Intent(context, TorchSyncService::class.java).apply {
             action = ACTION_START_CALL_SYNC
             putExtra(EXTRA_RING_RECEIVED_ELAPSED, ringReceivedElapsed)
+            putExtra(EXTRA_IS_VOIP_CALL, isVoipCall)
+            putExtra(EXTRA_TRIGGER_SOURCE, triggerSource)
         }
 
         fun createNotifSyncIntent(
