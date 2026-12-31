@@ -1,6 +1,8 @@
 package com.nothingsync.app
 
 import android.Manifest
+import android.app.ActivityManager
+import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -30,6 +32,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.Wallpaper
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Scaffold
@@ -57,19 +60,22 @@ import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
+import com.nothingsync.app.service.ListenerGuardianJobService
 import com.nothingsync.app.ui.MainViewModel
 import com.nothingsync.app.ui.components.LivePulsingDot
 import com.nothingsync.app.ui.screens.AppsScreen
 import com.nothingsync.app.ui.screens.OppoSetupScreen
 import com.nothingsync.app.ui.screens.RingtonesScreen
+import com.nothingsync.app.ui.screens.WallpapersScreen
 import com.nothingsync.app.ui.theme.NothingColors
 import com.nothingsync.app.ui.theme.NothingSyncTheme
 import com.nothingsync.app.util.OppoSetupHelper
 
 private enum class NothingTab(val label: String, val icon: ImageVector) {
-    RINGTONES("RINGTONES", Icons.Rounded.GraphicEq),
+    RINGTONES("TONES", Icons.Rounded.GraphicEq),
     APPS("APPS", Icons.Rounded.Apps),
-    OPPO_SETUP("OPPO SETUP", Icons.Rounded.Shield)
+    WALLPAPERS("WALLS", Icons.Rounded.Wallpaper),
+    OPPO_SETUP("SETUP", Icons.Rounded.Shield)
 }
 
 class MainActivity : ComponentActivity() {
@@ -79,12 +85,26 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         WindowCompat.setDecorFitsSystemWindows(window, true)
+        ListenerGuardianJobService.schedule(this)
+        applyExcludeFromRecents(NothingSyncApp.from(this).preferencesStore.isExcludeFromRecentsEnabled())
 
         setContent {
             NothingSyncTheme {
-                NothingSyncRoot(viewModel = viewModel)
+                NothingSyncRoot(
+                    viewModel = viewModel,
+                    onApplyExcludeFromRecents = ::applyExcludeFromRecents
+                )
             }
         }
+    }
+
+    private fun applyExcludeFromRecents(exclude: Boolean) {
+        try {
+            val am = getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return
+            am.appTasks.forEach { task ->
+                task.setExcludeFromRecents(exclude)
+            }
+        } catch (_: Exception) {}
     }
 
     override fun onStop() {
@@ -95,7 +115,10 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun NothingSyncRoot(viewModel: MainViewModel) {
+private fun NothingSyncRoot(
+    viewModel: MainViewModel,
+    onApplyExcludeFromRecents: (Boolean) -> Unit
+) {
     val context = LocalContext.current
     var currentTab by rememberSaveable { mutableStateOf(NothingTab.RINGTONES) }
     val snackbarHostState = remember { SnackbarHostState() }
@@ -110,6 +133,7 @@ private fun NothingSyncRoot(viewModel: MainViewModel) {
     val isTorchLit by viewModel.isTorchLit.collectAsState()
     val sensitivity by viewModel.sensitivity.collectAsState()
     val syncOffsetMs by viewModel.syncOffsetMs.collectAsState()
+    val excludeFromRecents by viewModel.excludeFromRecents.collectAsState()
     val timelines by viewModel.timelines.collectAsState()
     val guards by viewModel.guards.collectAsState()
     val installedApps by viewModel.installedApps.collectAsState()
@@ -118,13 +142,32 @@ private fun NothingSyncRoot(viewModel: MainViewModel) {
     val oppoStatus by viewModel.oppoStatus.collectAsState()
     val isNotifListenerBound by viewModel.isNotifListenerBound.collectAsState()
     val updateState by viewModel.updateState.collectAsState()
+    val wallpapers by viewModel.wallpapers.collectAsState()
+    val isLoadingWallpapers by viewModel.isLoadingWallpapers.collectAsState()
+    val wallpaperError by viewModel.wallpaperError.collectAsState()
+    val downloadedWallpaperIds by viewModel.downloadedWallpaperIds.collectAsState()
+    val downloadingWallpaperId by viewModel.downloadingWallpaperId.collectAsState()
+    val wallpaperDownloadProgress by viewModel.wallpaperDownloadProgress.collectAsState()
 
     val hasPendingUpdate = updateState is com.nothingsync.app.util.UpdateUiState.UpdateAvailable ||
         updateState is com.nothingsync.app.util.UpdateUiState.ReadyToInstall
 
+    // Sync excludeFromRecents immediately whenever toggled
+    LaunchedEffect(excludeFromRecents) {
+        onApplyExcludeFromRecents(excludeFromRecents)
+    }
+
+    // Lazy-load GitHub wallpaper catalog only when user opens the Wallpapers tab
+    LaunchedEffect(currentTab) {
+        if (currentTab == NothingTab.WALLPAPERS && wallpapers.isEmpty() && !isLoadingWallpapers) {
+            viewModel.loadWallpaperCatalog()
+        }
+    }
+
     // Refresh Oppo Setup checklist every time user returns from ColorOS Settings
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         viewModel.refreshOppoSetupStatus()
+        onApplyExcludeFromRecents(excludeFromRecents)
     }
 
     // Collect transient status messages
@@ -243,17 +286,39 @@ private fun NothingSyncRoot(viewModel: MainViewModel) {
                     enabledPackages = enabledPackages,
                     isLoadingApps = isLoadingApps,
                     isNotifListenerEnabled = oppoStatus.isNotificationAccessEnabled,
+                    canDrawOverlays = oppoStatus.canDrawOverlays,
                     onUpdateGuards = viewModel::updateSmartGuards,
                     onSelectNotifTone = viewModel::setAsNotifSyncTone,
                     onTogglePlayTone = viewModel::togglePlayPreview,
+                    onPreviewScreenEffect = {
+                        viewModel.previewScreenEffectNoFlash(
+                            onNeedsOverlayPermission = { OppoSetupHelper.openOverlayPermissionSettings(context) }
+                        )
+                    },
                     onTestNotifService = viewModel::triggerTestNotificationService,
                     onToggleApp = viewModel::toggleNotifPackage,
-                    onOpenNotifAccess = { OppoSetupHelper.openNotificationListenerSettings(context) }
+                    onOpenNotifAccess = { OppoSetupHelper.openNotificationListenerSettings(context) },
+                    onOpenOverlayPermission = { OppoSetupHelper.openOverlayPermissionSettings(context) }
+                )
+
+                NothingTab.WALLPAPERS -> WallpapersScreen(
+                    wallpapers = wallpapers,
+                    isLoadingCatalog = isLoadingWallpapers,
+                    catalogError = wallpaperError,
+                    downloadedIds = downloadedWallpaperIds,
+                    downloadingId = downloadingWallpaperId,
+                    downloadProgress = wallpaperDownloadProgress,
+                    wallpaperRepository = viewModel.wallpaperRepository,
+                    onRefreshCatalog = viewModel::loadWallpaperCatalog,
+                    onDownloadOnly = viewModel::downloadWallpaperOnly,
+                    onApplyWallpaper = viewModel::applyWallpaper,
+                    onSaveToGallery = viewModel::saveWallpaperToGallery
                 )
 
                 NothingTab.OPPO_SETUP -> OppoSetupScreen(
                     status = oppoStatus,
                     isNotifListenerBound = isNotifListenerBound,
+                    excludeFromRecents = excludeFromRecents,
                     updateState = updateState,
                     onRequestPhoneState = {
                         if (OppoSetupHelper.hasReadPhoneState(context)) {
@@ -266,6 +331,8 @@ private fun NothingSyncRoot(viewModel: MainViewModel) {
                     onOpenBatteryOptimization = { OppoSetupHelper.openBatteryOptimizationSettings(context) },
                     onOpenNotificationAccess = { OppoSetupHelper.openNotificationListenerSettings(context) },
                     onOpenOppoAutoLaunch = { viewModel.openOppoAutoLaunch() },
+                    onOpenOverlayPermission = { OppoSetupHelper.openOverlayPermissionSettings(context) },
+                    onToggleExcludeFromRecents = viewModel::setExcludeFromRecents,
                     onToggleAutoLaunchConfirmed = viewModel::setOppoAutoLaunchConfirmed,
                     onRunHardwareTorchTest = viewModel::runHardwareTorchTest,
                     onCheckUpdate = { viewModel.checkForUpdates(silent = false) },

@@ -1,0 +1,85 @@
+{
+  "version": 1,
+  "wallpapers": [
+    {
+      "id": "obsidian_glass",
+      "title": "Obsidian Ribbed Glass",
+      "series": "Nothing OS 3.1",
+      "category": "GLASS",
+      "resolution": "1080x1920",
+      "sizeKb": 382,
+      "file": "01_obsidian_glass.jpg",
+      "thumb": "thumbs/thumb_01_obsidian_glass.jpg"
+    },
+    {
+      "id": "rubrane_orb",
+      "title": "Rubrane Crimson Orb",
+      "series": "Phone (2a) Dark",
+      "category": "DARK",
+      "resolution": "1080x1920",
+      "sizeKb": 266,
+      "file": "02_rubrane_orb.jpg",
+      "thumb": "thumbs/thumb_02_rubrane_orb.jpg"
+    },
+    {
+      "id": "dot_matrix_eclipse",
+      "title": "Dot Matrix Eclipse",
+      "series": "Nothing AMOLED",
+      "category": "DARK",
+      "resolution": "1080x1920",
+      "sizeKb": 294,
+      "file": "03_dot_matrix_eclipse.jpg",
+      "thumb": "thumbs/thumb_03_dot_matrix_eclipse.jpg"
+    },
+    {
+      "id": "azunim_white",
+      "title": "Azunim Minimal White",
+      "series": "Phone (2a) Light",
+      "category": "LIGHT",
+      "resolution": "1080x1920",
+      "sizeKb": 316,
+      "file": "04_azunim_white.jpg",
+      "thumb": "thumbs/thumb_04_azunim_white.jpg"
+    },
+    {
+      "id": "glyph_schematic",
+      "title": "Glyph Schematic Dark",
+      "series": "Transparent Hardware",
+      "category": "DARK",
+      "resolution": "1080x1920",
+      "sizeKb": 431,
+      "file": "05_glyph_schematic.jpg",
+      "thumb": "thumbs/thumb_05_glyph_schematic.jpg"
+    },
+    {
+      "id": "atmosphere_frost",
+      "title": "Atmosphere Glass Mist",
+      "series": "Nothing OS 3.0",
+      "category": "GLASS",
+      "resolution": "1080x1920",
+      "sizeKb": 465,
+      "file": "06_atmosphere_frost.jpg",
+      "thumb": "thumbs/thumb_06_atmosphere_frost.jpg"
+    },
+    {
+      "id": "prism_mono",
+      "title": "Prism Refraction Mono",
+      "series": "Phone (3a) Mono",
+      "category": "GLASS",
+      "resolution": "1080x1920",
+      "sizeKb": 305,
+      "file": "07_prism_mono.jpg",
+      "thumb": "thumbs/thumb_07_prism_mono.jpg"
+    },
+    {
+      "id": "crimson_horizon",
+      "title": "Crimson Horizon",
+      "series": "Nothing AMOLED",
+      "category": "DARK",
+      "resolution": "1080x1920",
+      "sizeKb": 266,
+      "file": "08_crimson_horizon.jpg",
+      "thumb": "thumbs/thumb_08_crimson_horizon.jpg"
+    }
+  ]
+}

@@ -289,7 +289,7 @@ fun RingtonesScreen(
                 DotMatrixDivider()
                 Spacer(modifier = Modifier.height(10.dp))
 
-                // Live Audio-to-Flash Sync Offset Calibration (fixes speaker latency lead)
+                // Real Incoming Call Delay Calibration (Preview runs 0ms live; real calls have ColorOS dialer audio latency)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -297,7 +297,7 @@ fun RingtonesScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "FLASH SYNC OFFSET",
+                            text = "INCOMING CALL DELAY",
                             fontFamily = FontFamily.Monospace,
                             fontWeight = FontWeight.Bold,
                             fontSize = 11.sp,
@@ -305,13 +305,13 @@ fun RingtonesScreen(
                             color = NothingColors.TextSecondary
                         )
                         Text(
-                            text = "Flash ahead of sound? Slide (+) live while playing",
+                            text = "Preview is 0ms live • Tune delay if flash leads real phone calls",
                             fontSize = 10.sp,
                             color = NothingColors.TextMuted
                         )
                     }
                     NothingBadge(
-                        text = if (syncOffsetMs > 0) "+${syncOffsetMs}MS" else "${syncOffsetMs}MS",
+                        text = "+${syncOffsetMs}MS",
                         textColor = NothingColors.TextPrimary,
                         borderColor = NothingColors.BorderStrong,
                         backgroundColor = NothingColors.Background
@@ -321,7 +321,7 @@ fun RingtonesScreen(
                 Slider(
                     value = syncOffsetMs.toFloat(),
                     onValueChange = { raw ->
-                        val snapped = ((raw / 10f).roundToInt() * 10)
+                        val snapped = ((raw / 25f).roundToInt() * 25)
                             .coerceIn(PreferencesStore.MIN_SYNC_OFFSET_MS, PreferencesStore.MAX_SYNC_OFFSET_MS)
                         if (snapped != syncOffsetMs) onSyncOffsetChange(snapped)
                     },
@@ -338,14 +338,14 @@ fun RingtonesScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    OffsetStepChip(label = "-10MS") {
-                        onSyncOffsetChange(syncOffsetMs - 10)
+                    OffsetStepChip(label = "-25MS") {
+                        onSyncOffsetChange(syncOffsetMs - 25)
                     }
-                    OffsetStepChip(label = "RESET (+${PreferencesStore.DEFAULT_SYNC_OFFSET_MS}MS)") {
+                    OffsetStepChip(label = "DEFAULT (+${PreferencesStore.DEFAULT_SYNC_OFFSET_MS}MS)") {
                         onSyncOffsetChange(PreferencesStore.DEFAULT_SYNC_OFFSET_MS)
                     }
-                    OffsetStepChip(label = "+10MS") {
-                        onSyncOffsetChange(syncOffsetMs + 10)
+                    OffsetStepChip(label = "+25MS") {
+                        onSyncOffsetChange(syncOffsetMs + 25)
                     }
                 }
             }

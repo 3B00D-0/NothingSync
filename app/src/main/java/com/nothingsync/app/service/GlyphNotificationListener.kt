@@ -28,16 +28,27 @@ class GlyphNotificationListener : NotificationListenerService() {
     override fun onListenerConnected() {
         super.onListenerConnected()
         _isServiceBound.value = true
+        ListenerGuardianJobService.schedule(this)
     }
 
     override fun onListenerDisconnected() {
         super.onListenerDisconnected()
         _isServiceBound.value = false
+        ListenerGuardianJobService.schedule(this)
+        SurvivalBootReceiver.schedulePostSwipeRebind(this)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             try {
                 requestRebind(ComponentName(this, GlyphNotificationListener::class.java))
             } catch (_: Exception) {}
         }
+    }
+
+    override fun onTaskRemoved(rootIntent: android.content.Intent?) {
+        super.onTaskRemoved(rootIntent)
+        // Survive accidental swipe-away from Recent Apps on ColorOS 11
+        ListenerGuardianJobService.schedule(this)
+        SurvivalBootReceiver.tryRebindNotificationListener(this)
+        SurvivalBootReceiver.schedulePostSwipeRebind(this)
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
@@ -65,11 +76,25 @@ class GlyphNotificationListener : NotificationListenerService() {
         if (!app.preferencesStore.isPackageEnabled(pkg)) return
 
         // Fast pre-checks BEFORE even waking TorchSyncService (saves battery & thermals on ColorOS 11)
-        if (guards.screenOffOnlyNotifications && SmartGuardChecker.isScreenOn(this)) return
         if (SmartGuardChecker.isInQuietHours(guards)) return
-        if (SmartGuardChecker.isDeviceTooHotForFlash(this)) return
 
-        // Global cooldown (2s across all apps) + per-app cooldown (3s) so rapid spam never overworks the LED
+        val screenOn = SmartGuardChecker.isScreenOn(this)
+        val wantsFlash = when (guards.notifOutputMode) {
+            com.nothingsync.app.data.NotifOutputMode.FLASH_ONLY ->
+                !(guards.screenOffOnlyNotifications && screenOn) && !SmartGuardChecker.isDeviceTooHotForFlash(this)
+            com.nothingsync.app.data.NotifOutputMode.SCREEN_ONLY -> false
+            com.nothingsync.app.data.NotifOutputMode.BOTH ->
+                !(guards.screenOffOnlyNotifications && screenOn) && !SmartGuardChecker.isDeviceTooHotForFlash(this)
+        }
+        val wantsScreen = when (guards.notifOutputMode) {
+            com.nothingsync.app.data.NotifOutputMode.FLASH_ONLY -> false
+            com.nothingsync.app.data.NotifOutputMode.SCREEN_ONLY,
+            com.nothingsync.app.data.NotifOutputMode.BOTH ->
+                app.screenOverlayController.canDrawOverlay()
+        }
+        if (!wantsFlash && !wantsScreen) return
+
+        // Global cooldown (2s across all apps) + per-app cooldown (3s) so rapid spam never overworks the LED/overlay
         val now = SystemClock.elapsedRealtime()
         if (now - lastGlobalTriggerMs < GLOBAL_COOLDOWN_MS) return
         val lastFired = lastTriggerByPackage[pkg] ?: 0L
@@ -89,6 +114,7 @@ class GlyphNotificationListener : NotificationListenerService() {
             )
         } catch (_: Exception) {
             app.torchController.forceOff()
+            app.screenOverlayController.hide()
         }
     }
 

@@ -52,6 +52,7 @@ import com.nothingsync.app.ui.components.DotMatrixDivider
 import com.nothingsync.app.ui.components.NothingBadge
 import com.nothingsync.app.ui.components.NothingCard
 import com.nothingsync.app.ui.components.NothingSectionHeader
+import com.nothingsync.app.ui.components.NothingSwitch
 import com.nothingsync.app.ui.theme.NothingColors
 import com.nothingsync.app.util.OppoSetupStatus
 import com.nothingsync.app.util.ReleaseInfo
@@ -62,12 +63,15 @@ import com.nothingsync.app.util.UpdateUiState
 fun OppoSetupScreen(
     status: OppoSetupStatus,
     isNotifListenerBound: Boolean,
+    excludeFromRecents: Boolean,
     updateState: UpdateUiState,
     onRequestPhoneState: () -> Unit,
     onOpenWriteSettings: () -> Unit,
     onOpenBatteryOptimization: () -> Unit,
     onOpenNotificationAccess: () -> Unit,
     onOpenOppoAutoLaunch: () -> Unit,
+    onOpenOverlayPermission: () -> Unit,
+    onToggleExcludeFromRecents: (Boolean) -> Unit,
     onToggleAutoLaunchConfirmed: (Boolean) -> Unit,
     onRunHardwareTorchTest: () -> Unit,
     onCheckUpdate: () -> Unit,
@@ -297,6 +301,63 @@ fun OppoSetupScreen(
                         fontFamily = FontFamily.Monospace,
                         fontSize = 11.sp,
                         color = if (status.isAutoLaunchConfirmed) NothingColors.StatusGreen else NothingColors.TextSecondary
+                    )
+                }
+            }
+        }
+
+        // Optional: Display Over Other Apps (for minimal Screen-Only notification effects)
+        item(key = "check_overlay_permission") {
+            ChecklistItemCard(
+                title = "Screen Effects Overlay",
+                tag = if (status.canDrawOverlays) "READY" else "OPTIONAL",
+                description = "Required only if you enable Screen-Only or Dual beat-synced notification effects without flashlight.",
+                isGranted = status.canDrawOverlays,
+                actionLabel = if (status.canDrawOverlays) "ALLOWED" else "ALLOW",
+                onAction = onOpenOverlayPermission
+            )
+        }
+
+        // Smart Anti-Swipe Survival Engine (solves accidentally swiping NothingSync out of Recent Apps)
+        item(key = "anti_swipe_card") {
+            NothingCard(
+                borderColor = if (excludeFromRecents) NothingColors.StatusGreen else NothingColors.Border
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onToggleExcludeFromRecents(!excludeFromRecents) },
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "Anti-Swipe Protection",
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 14.sp,
+                                color = NothingColors.TextPrimary
+                            )
+                            NothingBadge(
+                                text = if (excludeFromRecents) "PROTECTED" else "OFF",
+                                textColor = if (excludeFromRecents) NothingColors.StatusGreen else NothingColors.TextMuted,
+                                borderColor = if (excludeFromRecents) NothingColors.StatusGreen else NothingColors.Border
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "Hides NothingSync from Recent Apps so Clear All or accidental swipes can't kill it. Backed by Boot Receiver + 15-min JobScheduler auto-rebind.",
+                            fontSize = 12.sp,
+                            lineHeight = 16.sp,
+                            color = NothingColors.TextSecondary
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(10.dp))
+                    NothingSwitch(
+                        checked = excludeFromRecents,
+                        onCheckedChange = onToggleExcludeFromRecents
                     )
                 }
             }

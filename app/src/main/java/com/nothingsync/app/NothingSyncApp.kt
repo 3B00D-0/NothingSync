@@ -5,6 +5,7 @@ import com.nothingsync.app.data.PreferencesStore
 import com.nothingsync.app.data.ToneRepository
 import com.nothingsync.app.engine.FlashSyncEngine
 import com.nothingsync.app.engine.LiveSyncPlayer
+import com.nothingsync.app.engine.ScreenBeatOverlayController
 import com.nothingsync.app.engine.TorchController
 import com.nothingsync.app.service.TorchSyncService
 
@@ -22,6 +23,9 @@ class NothingSyncApp : Application() {
     lateinit var torchController: TorchController
         private set
 
+    lateinit var screenOverlayController: ScreenBeatOverlayController
+        private set
+
     lateinit var liveSyncPlayer: LiveSyncPlayer
         private set
 
@@ -31,8 +35,10 @@ class NothingSyncApp : Application() {
         toneRepository = ToneRepository(this)
         flashSyncEngine = FlashSyncEngine(this, toneRepository)
         torchController = TorchController(this)
-        liveSyncPlayer = LiveSyncPlayer(this, torchController)
+        screenOverlayController = ScreenBeatOverlayController(this)
+        liveSyncPlayer = LiveSyncPlayer(this, torchController, screenOverlayController)
         TorchSyncService.ensureNotificationChannel(this)
+        com.nothingsync.app.service.ListenerGuardianJobService.schedule(this)
     }
 
     companion object {

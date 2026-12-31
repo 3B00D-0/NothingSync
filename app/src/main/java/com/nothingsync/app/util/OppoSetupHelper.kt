@@ -18,6 +18,7 @@ data class OppoSetupStatus(
     val isBatteryOptimizationIgnored: Boolean,
     val isNotificationAccessEnabled: Boolean,
     val isAutoLaunchConfirmed: Boolean,
+    val canDrawOverlays: Boolean,
     val hasRearFlashHardware: Boolean,
     val rearFlashCameraId: String?
 ) {
@@ -49,6 +50,7 @@ object OppoSetupHelper {
             isBatteryOptimizationIgnored = isIgnoringBatteryOptimizations(context),
             isNotificationAccessEnabled = isNotificationListenerEnabled(context),
             isAutoLaunchConfirmed = autoLaunchConfirmed,
+            canDrawOverlays = Settings.canDrawOverlays(context),
             hasRearFlashHardware = rearFlashCameraId != null,
             rearFlashCameraId = rearFlashCameraId
         )
@@ -81,6 +83,14 @@ object OppoSetupHelper {
 
     fun openWriteSettings(context: Context) {
         val intent = Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS).apply {
+            data = Uri.parse("package:${context.packageName}")
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        startActivitySafely(context, intent)
+    }
+
+    fun openOverlayPermissionSettings(context: Context) {
+        val intent = Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION).apply {
             data = Uri.parse("package:${context.packageName}")
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }

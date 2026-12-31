@@ -85,9 +85,59 @@ data class FlashTimeline(
         get() = segments.count { it.on }
 }
 
+enum class NotifOutputMode(val shortLabel: String, val label: String) {
+    FLASH_ONLY("FLASH", "Flashlight Only"),
+    SCREEN_ONLY("SCREEN", "Screen Only (No Flash)"),
+    BOTH("BOTH", "Flash + Screen");
+
+    companion object {
+        fun fromNameOrDefault(name: String?): NotifOutputMode =
+            entries.firstOrNull { it.name.equals(name, ignoreCase = true) } ?: FLASH_ONLY
+    }
+}
+
+enum class ScreenEffectStyle(
+    val shortLabel: String,
+    val zoneLabel: String,
+    val description: String
+) {
+    CAMERA_HALO("NOTCH HALO", "TOP", "Slim glowing arc hugging the top notch"),
+    TOP_DOT_BAR("TOP DOTS", "TOP", "4dp Nothing dot-matrix strip along the top edge"),
+    GLYPH_PILL("MINI PILL", "TOP", "Compact 5-dot Glyph pill tucked under the notch"),
+    EDGE_LINE("SIDE LINES", "EDGE", "Hairline 2.5dp left & right edge glow"),
+    CORNER_ARCS("CORNERS", "EDGE", "Ultra-clean glowing arcs on the 4 corners only"),
+    EDGE_DOTS("EDGE DOTS", "EDGE", "Minimalist dot-matrix pulses along both side bezels");
+
+    val isFullScreenBounds: Boolean
+        get() = zoneLabel == "EDGE"
+
+    companion object {
+        fun fromNameOrDefault(name: String?): ScreenEffectStyle =
+            entries.firstOrNull { it.name.equals(name, ignoreCase = true) } ?: CAMERA_HALO
+    }
+}
+
+enum class ScreenEffectColor(
+    val label: String,
+    val primaryArgb: Int,
+    val secondaryArgb: Int
+) {
+    NOTHING_RED("RED", 0xFFD71921.toInt(), 0xFFFF4D55.toInt()),
+    PURE_WHITE("WHITE", 0xFFFFFFFF.toInt(), 0xFFD4D4D8.toInt()),
+    RED_WHITE("DUO", 0xFFFFFFFF.toInt(), 0xFFD71921.toInt());
+
+    companion object {
+        fun fromNameOrDefault(name: String?): ScreenEffectColor =
+            entries.firstOrNull { it.name.equals(name, ignoreCase = true) } ?: NOTHING_RED
+    }
+}
+
 data class SmartGuardsConfig(
     val callSyncEnabled: Boolean = true,
     val notifSyncEnabled: Boolean = true,
+    val notifOutputMode: NotifOutputMode = NotifOutputMode.FLASH_ONLY,
+    val screenEffectStyle: ScreenEffectStyle = ScreenEffectStyle.CAMERA_HALO,
+    val screenEffectColor: ScreenEffectColor = ScreenEffectColor.NOTHING_RED,
     val pocketModeEnabled: Boolean = true,
     val screenOffOnlyNotifications: Boolean = true,
     val quietHoursEnabled: Boolean = false,

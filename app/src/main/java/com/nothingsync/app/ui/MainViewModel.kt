@@ -42,11 +42,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val livePlayer = app.liveSyncPlayer
     private val torchController = app.torchController
     private val appsRepo = InstalledAppsRepository(application)
+    val wallpaperRepository = com.nothingsync.app.data.WallpaperRepository(application)
 
     val selectedCallToneId: StateFlow<String> = prefs.selectedCallToneId
     val selectedNotifToneId: StateFlow<String> = prefs.selectedNotifToneId
     val sensitivity: StateFlow<Sensitivity> = prefs.sensitivity
     val syncOffsetMs: StateFlow<Int> = prefs.syncOffsetMs
+    val excludeFromRecents: StateFlow<Boolean> = prefs.excludeFromRecents
     val guards: StateFlow<SmartGuardsConfig> = prefs.guards
     val enabledNotifPackages: StateFlow<Set<String>> = prefs.enabledNotifPackages
     val oppoAutoLaunchConfirmed: StateFlow<Boolean> = prefs.oppoAutoLaunchConfirmed
@@ -76,6 +78,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _updateState = MutableStateFlow<UpdateUiState>(UpdateUiState.Idle)
     val updateState: StateFlow<UpdateUiState> = _updateState.asStateFlow()
+
+    private val _wallpapers = MutableStateFlow<List<com.nothingsync.app.data.NothingWallpaper>>(emptyList())
+    val wallpapers: StateFlow<List<com.nothingsync.app.data.NothingWallpaper>> = _wallpapers.asStateFlow()
+
+    private val _isLoadingWallpapers = MutableStateFlow(false)
+    val isLoadingWallpapers: StateFlow<Boolean> = _isLoadingWallpapers.asStateFlow()
+
+    private val _wallpaperError = MutableStateFlow<String?>(null)
+    val wallpaperError: StateFlow<String?> = _wallpaperError.asStateFlow()
+
+    private val _downloadedWallpaperIds = MutableStateFlow<Set<String>>(emptySet())
+    val downloadedWallpaperIds: StateFlow<Set<String>> = _downloadedWallpaperIds.asStateFlow()
+
+    private val _downloadingWallpaperId = MutableStateFlow<String?>(null)
+    val downloadingWallpaperId: StateFlow<String?> = _downloadingWallpaperId.asStateFlow()
+
+    private val _wallpaperDownloadProgress = MutableStateFlow(0f)
+    val wallpaperDownloadProgress: StateFlow<Float> = _wallpaperDownloadProgress.asStateFlow()
 
     private val _oppoStatus = MutableStateFlow(
         OppoSetupHelper.checkStatus(
@@ -151,6 +171,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         prefs.setSyncOffsetMs(offsetMs)
     }
 
+    fun setExcludeFromRecents(enabled: Boolean) {
+        prefs.setExcludeFromRecentsEnabled(enabled)
+        emitMessage(
+            if (enabled) "Anti-Swipe ON — NothingSync is hidden from Recent Apps so you can't swipe it away."
+            else "NothingSync will appear in Recent Apps normally."
+        )
+    }
+
     fun togglePlayPreview(tone: ToneItem) {
         if (playingToneId.value == tone.id) {
             livePlayer.stop()
@@ -162,7 +190,40 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             livePlayer.play(
                 tone = tone,
                 timeline = timeline,
-                syncOffsetProvider = { prefs.getSyncOffsetMs() },
+                syncOffsetProvider = { 0 }, // Preview starts directly with local MediaPlayer
+                useTorch = true,
+                screenEffect = null,
+                onError = { err -> emitMessage(err) }
+            )
+        }
+    }
+
+    /**
+     * Live preview of the selected minimal notification screen effect synced to the tone's beats
+     * WITHOUT turning on the rear camera flashlight.
+     */
+    fun previewScreenEffectNoFlash(
+        onNeedsOverlayPermission: () -> Unit
+    ) {
+        if (!app.screenOverlayController.canDrawOverlay()) {
+            emitMessage("Allow 'Display over other apps' so clean screen effects can show over notifications.")
+            onNeedsOverlayPermission()
+            return
+        }
+        val guards = prefs.getSmartGuards()
+        val tone = _tones.value.firstOrNull { it.id == prefs.getSelectedNotifToneId() }
+            ?: _tones.value.firstOrNull { it.category == ToneCategory.NOTIFICATIONS }
+            ?: _tones.value.firstOrNull()
+            ?: return
+
+        viewModelScope.launch {
+            val timeline = ensureTimelineCached(tone, prefs.getSensitivity())
+            livePlayer.play(
+                tone = tone,
+                timeline = timeline,
+                syncOffsetProvider = { 0 },
+                useTorch = false,
+                screenEffect = guards.screenEffectStyle to guards.screenEffectColor,
                 onError = { err -> emitMessage(err) }
             )
         }
@@ -208,7 +269,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 livePlayer.play(
                     tone = playingTone,
                     timeline = playingTimeline,
-                    syncOffsetProvider = { prefs.getSyncOffsetMs() },
+                    syncOffsetProvider = { 0 },
                     onError = { err -> emitMessage(err) }
                 )
             }
@@ -413,6 +474,95 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun openOppoAutoLaunch() {
         val msg = OppoSetupHelper.openOppoAutoLaunchSettings(app)
         emitMessage(msg)
+    }
+
+    fun loadWallpaperCatalog() {
+        if (_isLoadingWallpapers.value) return
+        viewModelScope.launch {
+            _isLoadingWallpapers.value = true
+            _wallpaperError.value = null
+            val res = wallpaperRepository.fetchCatalog()
+            res.onSuccess { list ->
+                _wallpapers.value = list
+                _downloadedWallpaperIds.value = list
+                    .filter { wallpaperRepository.isDownloaded(it) }
+                    .map { it.id }
+                    .toSet()
+            }.onFailure { err ->
+                _wallpaperError.value = err.message ?: "Could not connect to GitHub."
+            }
+            _isLoadingWallpapers.value = false
+        }
+    }
+
+    fun downloadWallpaperOnly(wallpaper: com.nothingsync.app.data.NothingWallpaper) {
+        if (_downloadingWallpaperId.value != null) return
+        viewModelScope.launch {
+            _downloadingWallpaperId.value = wallpaper.id
+            _wallpaperDownloadProgress.value = 0f
+            val res = wallpaperRepository.downloadFullResolution(wallpaper) { pct ->
+                _wallpaperDownloadProgress.value = pct
+            }
+            res.onSuccess {
+                _downloadedWallpaperIds.value = _downloadedWallpaperIds.value + wallpaper.id
+                emitMessage("Downloaded ${wallpaper.title} (${wallpaper.resolution}).")
+            }.onFailure { err ->
+                emitMessage(err.message ?: "Wallpaper download failed.")
+            }
+            _downloadingWallpaperId.value = null
+            _wallpaperDownloadProgress.value = 0f
+        }
+    }
+
+    fun applyWallpaper(
+        wallpaper: com.nothingsync.app.data.NothingWallpaper,
+        target: com.nothingsync.app.data.WallpaperTarget
+    ) {
+        if (_downloadingWallpaperId.value != null) return
+        viewModelScope.launch {
+            _downloadingWallpaperId.value = wallpaper.id
+            _wallpaperDownloadProgress.value = 0f
+            val dl = wallpaperRepository.downloadFullResolution(wallpaper) { pct ->
+                _wallpaperDownloadProgress.value = pct
+            }
+            dl.onSuccess { file ->
+                _downloadedWallpaperIds.value = _downloadedWallpaperIds.value + wallpaper.id
+                val applied = wallpaperRepository.applyWallpaper(file, target)
+                applied.onSuccess {
+                    emitMessage("Applied ${wallpaper.title} to ${target.label}.")
+                }.onFailure { err ->
+                    emitMessage(err.message ?: "Failed to apply wallpaper.")
+                }
+            }.onFailure { err ->
+                emitMessage(err.message ?: "Wallpaper download failed.")
+            }
+            _downloadingWallpaperId.value = null
+            _wallpaperDownloadProgress.value = 0f
+        }
+    }
+
+    fun saveWallpaperToGallery(wallpaper: com.nothingsync.app.data.NothingWallpaper) {
+        if (_downloadingWallpaperId.value != null) return
+        viewModelScope.launch {
+            _downloadingWallpaperId.value = wallpaper.id
+            _wallpaperDownloadProgress.value = 0f
+            val dl = wallpaperRepository.downloadFullResolution(wallpaper) { pct ->
+                _wallpaperDownloadProgress.value = pct
+            }
+            dl.onSuccess { file ->
+                _downloadedWallpaperIds.value = _downloadedWallpaperIds.value + wallpaper.id
+                val saved = wallpaperRepository.saveToGallery(wallpaper, file)
+                saved.onSuccess { path ->
+                    emitMessage("Saved full-res wallpaper to $path.")
+                }.onFailure { err ->
+                    emitMessage(err.message ?: "Could not save to Gallery.")
+                }
+            }.onFailure { err ->
+                emitMessage(err.message ?: "Wallpaper download failed.")
+            }
+            _downloadingWallpaperId.value = null
+            _wallpaperDownloadProgress.value = 0f
+        }
     }
 
     private suspend fun ensureTimelineCached(

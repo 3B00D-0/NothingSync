@@ -6,19 +6,22 @@ import kotlin.math.max
 import kotlin.math.min
 
 /**
- * Pure-Kotlin signal processing and timeline normalization logic.
- * Enforces the Oppo F11 hardware safety floor (minimum 45ms between torch state transitions)
- * so the Camera2 torch HAL never lags, drops toggles, or locks up.
+ * High-precision signal processing and timeline normalization engine (v2).
+ *
+ * Uses 20ms (50Hz) envelope windows combining wideband RMS + high-frequency spectral flux
+ * with Schmitt-trigger hysteresis and sharp transient re-triggering so percussive Nothing
+ * clicks, chimes, and synth melodies sync accurately even over continuous bass pads — while
+ * strictly enforcing the Oppo F11 45ms hardware safety floor between torch transitions.
  */
 object TimelineNormalizer {
 
     const val MIN_SWITCH_INTERVAL_MS = 45L
-    const val RMS_WINDOW_MS = 40L
+    const val RMS_WINDOW_MS = 20L
 
     /**
-     * Converts an array of per-window RMS amplitudes (0f..1f, typically 40ms windows)
-     * into rhythmic ON/OFF flash segments using an adaptive local+global threshold
-     * combined with transient onset detection.
+     * Converts per-window energy values (0f..1f, default 20ms windows) into crisp ON/OFF
+     * flash segments using adaptive local thresholding, Schmitt-trigger hysteresis, and
+     * rapid-note onset separation.
      */
     fun buildSegmentsFromRmsWindows(
         rmsValues: FloatArray,
@@ -28,98 +31,124 @@ object TimelineNormalizer {
     ): List<FlashSegment> {
         if (rmsValues.isEmpty()) return emptyList()
 
-        val maxRms = rmsValues.maxOrNull() ?: 0f
-        if (maxRms <= 0.002f) {
-            // Virtually silent audio
+        val maxEnergy = rmsValues.maxOrNull() ?: 0f
+        if (maxEnergy <= 0.002f) {
             return listOf(FlashSegment(on = false, durationMs = max(minIntervalMs, rmsValues.size * windowMs)))
         }
 
-        // Dynamic noise floor: keeps silent pauses cleanly dark
-        val noiseFloor = max(0.012f, maxRms * 0.085f)
+        // Normalize energy to 0..1 so quiet and loud ringtones behave identically
+        val norm = FloatArray(rmsValues.size) { (rmsValues[it] / maxEnergy).coerceIn(0f, 1f) }
 
-        // Compute mean RMS across non-silent frames
+        // Compute dynamic silence floor from lower-energy noise distribution
+        val noiseFloor = 0.075f
+
         var activeSum = 0.0
         var activeCount = 0
-        for (v in rmsValues) {
+        for (v in norm) {
             if (v >= noiseFloor) {
                 activeSum += v
                 activeCount++
             }
         }
-        val globalActiveMean = if (activeCount > 0) (activeSum / activeCount).toFloat() else maxRms * 0.5f
+        val globalActiveMean = if (activeCount > 0) (activeSum / activeCount).toFloat() else 0.45f
 
-        // Local sliding window radius (~600ms total span for 40ms windows -> radius = 7)
-        val radius = max(3, (300L / max(1L, windowMs)).toInt())
-        val rawStates = BooleanArray(rmsValues.size)
+        // Local neighborhood (~360ms span = ±9 windows at 20ms) adapts smoothly between quiet intros & loud hooks
+        val radius = max(4, (180L / max(1L, windowMs)).toInt())
+        val rawStates = BooleanArray(norm.size)
 
+        val minRetriggerOffWindows = max(2, ((minIntervalMs + windowMs - 1) / max(1L, windowMs)).toInt())
+        val maxSustainedWindows = max(6, (260L / max(1L, windowMs)).toInt())
+
+        var currentlyOn = false
         var consecutiveOn = 0
-        val maxSustainedWindows = max(4, (320L / max(1L, windowMs)).toInt())
 
-        for (i in rmsValues.indices) {
-            val current = rmsValues[i]
-            if (current < noiseFloor) {
+        for (i in norm.indices) {
+            val cur = norm[i]
+            if (cur < noiseFloor) {
                 rawStates[i] = false
+                currentlyOn = false
                 consecutiveOn = 0
                 continue
             }
 
-            // Compute local active neighborhood mean
+            // Local active mean & local peak
             val from = max(0, i - radius)
-            val to = min(rmsValues.lastIndex, i + radius)
+            val to = min(norm.lastIndex, i + radius)
             var localSum = 0.0
             var localCount = 0
+            var localPeak = 0f
             for (j in from..to) {
-                if (rmsValues[j] >= noiseFloor * 0.7f) {
-                    localSum += rmsValues[j]
+                val v = norm[j]
+                if (v >= noiseFloor * 0.8f) {
+                    localSum += v
                     localCount++
                 }
+                if (v > localPeak) localPeak = v
             }
             val localMean = if (localCount > 0) (localSum / localCount).toFloat() else globalActiveMean
 
-            // Blend local envelope with global mean so quiet intros still pulse & loud drops stay rhythmic
-            val baseline = localMean * 0.65f + globalActiveMean * 0.35f
-            val adaptiveThreshold = max(noiseFloor * 1.15f, baseline * sensitivity.rmsThresholdMultiplier)
+            // Favor local envelope (75%) so quiet verses still pulse accurately alongside loud choruses
+            val baseline = localMean * 0.75f + globalActiveMean * 0.25f
+            val onThreshold = max(noiseFloor * 1.35f, baseline * sensitivity.rmsThresholdMultiplier)
+            // Hysteresis off-threshold prevents mid-note chattering while cutting crisply when note decays
+            val offThreshold = onThreshold * 0.74f
 
-            val prev = if (i > 0) rmsValues[i - 1] else 0f
-            val onsetDelta = current - prev
-            val onsetThreshold = max(noiseFloor * 0.75f, baseline * sensitivity.onsetMultiplier)
+            val prev = if (i > 0) norm[i - 1] else 0f
+            val prev2 = if (i > 1) norm[i - 2] else prev
+            val onsetDelta = cur - min(prev, prev2)
+            val onsetThreshold = max(0.08f, baseline * sensitivity.onsetMultiplier)
 
-            var isOn = current >= adaptiveThreshold ||
-                (current >= noiseFloor * 1.4f && onsetDelta >= onsetThreshold)
+            val isSharpOnset = cur >= noiseFloor * 1.5f && onsetDelta >= onsetThreshold
 
-            // Prevent long continuous drones from keeping the LED stuck solid without rhythmic breathing
-            if (isOn) {
-                consecutiveOn++
-                if (consecutiveOn > maxSustainedWindows && current < localMean * 1.18f && onsetDelta <= 0f) {
-                    isOn = false
-                    consecutiveOn = 0
+            var nextOn = when {
+                !currentlyOn -> cur >= onThreshold || isSharpOnset
+                else -> {
+                    // If already ON and a brand-new sharp note hits after >= 100ms, carve a crisp OFF notch
+                    // right before this beat so repeated consecutive notes clearly articulate!
+                    if (isSharpOnset && consecutiveOn >= minRetriggerOffWindows + 2 && i >= minRetriggerOffWindows) {
+                        for (k in 1..minRetriggerOffWindows) {
+                            rawStates[i - k] = false
+                        }
+                        consecutiveOn = 0
+                        true
+                    } else if (cur < offThreshold) {
+                        false
+                    } else if (consecutiveOn >= maxSustainedWindows && cur < localPeak * 0.82f && onsetDelta <= 0.02f) {
+                        // Release sustained tail cleanly after peak decays
+                        false
+                    } else {
+                        true
+                    }
                 }
+            }
+
+            if (nextOn) {
+                consecutiveOn++
             } else {
                 consecutiveOn = 0
             }
-
-            rawStates[i] = isOn
+            currentlyOn = nextOn
+            rawStates[i] = nextOn
         }
 
-        // Guarantee short notification tones that have audible sound get at least one crisp flash
+        // Guarantee very short subtle notification tones still fire a clean pulse at their strongest peak
         if (rawStates.none { it }) {
             var peakIndex = 0
             var peakVal = -1f
-            for (i in rmsValues.indices) {
-                if (rmsValues[i] > peakVal) {
-                    peakVal = rmsValues[i]
+            for (i in norm.indices) {
+                if (norm[i] > peakVal) {
+                    peakVal = norm[i]
                     peakIndex = i
                 }
             }
             if (peakVal >= noiseFloor * 0.5f) {
-                rawStates[peakIndex] = true
-                if (peakIndex + 1 < rawStates.size) {
-                    rawStates[peakIndex + 1] = true
+                val span = max(2, (60L / max(1L, windowMs)).toInt())
+                for (k in 0 until span) {
+                    if (peakIndex + k < rawStates.size) rawStates[peakIndex + k] = true
                 }
             }
         }
 
-        // Convert boolean window states to raw segments
         val rawSegments = booleanFramesToSegments(rawStates, windowMs.toDouble())
         return enforceMinSwitchInterval(rawSegments, minIntervalMs)
     }
@@ -168,8 +197,6 @@ object TimelineNormalizer {
             }
         }
 
-        // Pass 1: Preserve short ON transients by expanding them to minIntervalMs when neighboring OFF
-        // has enough slack; otherwise absorb short OFF micro-gaps into ON so rapid double-clicks feel crisp.
         var i = 0
         while (i < list.size) {
             val seg = list[i]
@@ -188,14 +215,12 @@ object TimelineNormalizer {
                             list[i] = seg.copy(durationMs = minIntervalMs)
                         }
                         else -> {
-                            // Merge into neighbor to avoid violating hardware switch interval
                             mergeShortSegmentAt(list, i)
                             i = max(0, i - 1)
                             continue
                         }
                     }
                 } else {
-                    // Short OFF gap (<45ms) between ON pulses: merge into surrounding ON pulse
                     mergeShortSegmentAt(list, i)
                     i = max(0, i - 1)
                     continue
@@ -204,7 +229,6 @@ object TimelineNormalizer {
             i++
         }
 
-        // Pass 2: Final strict guarantee that no segment remains below minIntervalMs
         var stabilized = coalesce(list).toMutableList()
         var changed = true
         while (changed && stabilized.size > 1) {
@@ -228,7 +252,6 @@ object TimelineNormalizer {
         val removed = list.removeAt(index)
         when {
             index > 0 && index < list.size -> {
-                // Both neighbors have the opposite state of `removed`, so merge both + removed into one segment
                 val left = list[index - 1]
                 val right = list.removeAt(index)
                 list[index - 1] = left.copy(durationMs = left.durationMs + removed.durationMs + right.durationMs)

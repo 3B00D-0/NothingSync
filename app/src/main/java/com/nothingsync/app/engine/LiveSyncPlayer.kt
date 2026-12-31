@@ -6,6 +6,8 @@ import android.media.AudioAttributes
 import android.media.MediaPlayer
 import android.os.SystemClock
 import com.nothingsync.app.data.FlashTimeline
+import com.nothingsync.app.data.ScreenEffectColor
+import com.nothingsync.app.data.ScreenEffectStyle
 import com.nothingsync.app.data.ToneItem
 import com.nothingsync.app.data.ToneSource
 import kotlinx.coroutines.CoroutineScope
@@ -22,11 +24,12 @@ import kotlinx.coroutines.launch
 /**
  * Live Sync Preview player for the Ringtones / Apps tabs.
  * Plays the selected audio via MediaPlayer while driving CameraManager.setTorchMode()
- * in exact drift-corrected real time using Coroutines.
+ * and/or the minimal ScreenBeatOverlayController in exact drift-corrected real time.
  */
 class LiveSyncPlayer(
     private val context: Context,
-    private val torchController: TorchController
+    private val torchController: TorchController,
+    private val screenOverlayController: ScreenBeatOverlayController
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
@@ -44,6 +47,8 @@ class LiveSyncPlayer(
         tone: ToneItem,
         timeline: FlashTimeline,
         syncOffsetProvider: () -> Int = { 180 },
+        useTorch: Boolean = true,
+        screenEffect: Pair<ScreenEffectStyle, ScreenEffectColor>? = null,
         onError: (String) -> Unit = {}
     ) {
         // Only send stop/forceOff if a previous preview was actually active,
@@ -92,6 +97,14 @@ class LiveSyncPlayer(
                 segmentEndMs[i] = acc
             }
 
+            var overlayShown = false
+            if (screenEffect != null) {
+                overlayShown = screenOverlayController.show(screenEffect.first, screenEffect.second)
+                if (!overlayShown && !useTorch) {
+                    onError("Enable 'Display over other apps' permission to preview screen effects.")
+                }
+            }
+
             player.start()
             val audioStartElapsed = SystemClock.elapsedRealtime()
 
@@ -106,7 +119,7 @@ class LiveSyncPlayer(
                     while (isActive) {
                         val now = SystemClock.elapsedRealtime()
                         val offsetMs = syncOffsetProvider().toLong()
-                        // Positive offset delays flash to match Oppo F11 speaker pipeline latency
+                        // Positive offset delays flash/effect to match Oppo F11 speaker pipeline latency
                         val timelinePosMs = (now - audioStartElapsed) - offsetMs
 
                         if (timelinePosMs >= totalMs) {
@@ -121,22 +134,31 @@ class LiveSyncPlayer(
                             lookupStateAt(segments, segmentEndMs, timelinePosMs)
                         }
 
-                        // Duty-cycle thermal breather if continuous ON exceeds 1.2s
-                        if (now < breatherUntilElapsed) {
-                            desiredOn = false
-                        } else if (currentlyOn && desiredOn && now - continuousOnStart >= MAX_PREVIEW_CONTINUOUS_ON_MS) {
-                            desiredOn = false
-                            breatherUntilElapsed = now + 60L
+                        // Duty-cycle thermal breather if continuous ON exceeds 1.2s (torch safety)
+                        if (useTorch) {
+                            if (now < breatherUntilElapsed) {
+                                desiredOn = false
+                            } else if (currentlyOn && desiredOn && now - continuousOnStart >= MAX_PREVIEW_CONTINUOUS_ON_MS) {
+                                desiredOn = false
+                                breatherUntilElapsed = now + 60L
+                            }
                         }
 
                         // Enforce 45ms minimum switch interval even when dragging the offset slider live
                         if (desiredOn != currentlyOn && (lastSwitchElapsed == 0L || now - lastSwitchElapsed >= TimelineNormalizer.MIN_SWITCH_INTERVAL_MS)) {
-                            val ok = torchController.setTorch(desiredOn)
-                            if (desiredOn && !ok && !reportedTorchFailure) {
-                                reportedTorchFailure = true
-                                onError("Camera flash busy or unavailable right now.")
+                            var transitioned = true
+                            if (useTorch) {
+                                val ok = torchController.setTorch(desiredOn)
+                                if (desiredOn && !ok && !reportedTorchFailure) {
+                                    reportedTorchFailure = true
+                                    onError("Camera flash busy or unavailable right now.")
+                                }
+                                transitioned = ok || !desiredOn
                             }
-                            if (ok || !desiredOn) {
+                            if (overlayShown) {
+                                screenOverlayController.setBeat(desiredOn)
+                            }
+                            if (transitioned) {
                                 currentlyOn = desiredOn
                                 lastSwitchElapsed = now
                                 if (desiredOn) {
@@ -148,7 +170,12 @@ class LiveSyncPlayer(
                         delay(12L)
                     }
                 } finally {
-                    torchController.forceOff()
+                    if (useTorch) {
+                        torchController.forceOff()
+                    }
+                    if (overlayShown) {
+                        screenOverlayController.hide()
+                    }
                 }
             }
         } catch (e: Exception) {
@@ -198,6 +225,9 @@ class LiveSyncPlayer(
 
         if (hadActiveSession || torchController.isTorchLit.value) {
             torchController.forceOff()
+        }
+        if (hadActiveSession || screenOverlayController.isOverlayActive.value) {
+            screenOverlayController.hide()
         }
         _playingToneId.value = null
         _playbackProgress.value = 0f

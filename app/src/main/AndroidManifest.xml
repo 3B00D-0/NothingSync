@@ -5,6 +5,9 @@
     <!-- Zero microphone usage: no RECORD_AUDIO permission -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.SET_WALLPAPER" />
     <uses-permission android:name="android.permission.READ_PHONE_STATE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
@@ -67,6 +70,21 @@
             </intent-filter>
         </receiver>
 
+        <!-- Revives NotificationListener & persistent guardian after reboot, update, or swipe-away -->
+        <receiver
+            android:name=".service.SurvivalBootReceiver"
+            android:enabled="true"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.QUICKBOOT_POWERON" />
+                <action android:name="com.htc.intent.action.QUICKBOOT_POWERON" />
+                <action android:name="com.nothingsync.app.action.REBIND_LISTENER" />
+            </intent-filter>
+        </receiver>
+
         <!-- Short-lived foreground service that drives rear camera LED torch during calls/notifications -->
         <service
             android:name=".service.TorchSyncService"
@@ -84,6 +102,12 @@
                 <action android:name="android.service.notification.NotificationListenerService" />
             </intent-filter>
         </service>
+
+        <!-- Persistent zero-drain JobScheduler guardian that rebinds listener if ColorOS ever kills it -->
+        <service
+            android:name=".service.ListenerGuardianJobService"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
 
         <!-- FileProvider for seamless in-place APK updates from GitHub Releases -->
         <provider

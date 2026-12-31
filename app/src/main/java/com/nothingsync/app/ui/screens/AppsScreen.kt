@@ -1,6 +1,7 @@
 package com.nothingsync.app.ui.screens
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -23,6 +24,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.NotificationsActive
@@ -47,8 +49,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
@@ -58,6 +66,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.drawable.toBitmap
 import com.nothingsync.app.data.InstalledAppItem
+import com.nothingsync.app.data.NotifOutputMode
+import com.nothingsync.app.data.ScreenEffectColor
+import com.nothingsync.app.data.ScreenEffectStyle
 import com.nothingsync.app.data.SmartGuardsConfig
 import com.nothingsync.app.data.ToneCategory
 import com.nothingsync.app.data.ToneItem
@@ -81,12 +92,15 @@ fun AppsScreen(
     enabledPackages: Set<String>,
     isLoadingApps: Boolean,
     isNotifListenerEnabled: Boolean,
+    canDrawOverlays: Boolean,
     onUpdateGuards: ((SmartGuardsConfig) -> SmartGuardsConfig) -> Unit,
     onSelectNotifTone: (ToneItem) -> Unit,
     onTogglePlayTone: (ToneItem) -> Unit,
+    onPreviewScreenEffect: () -> Unit,
     onTestNotifService: () -> Unit,
     onToggleApp: (String, Boolean) -> Unit,
-    onOpenNotifAccess: () -> Unit
+    onOpenNotifAccess: () -> Unit,
+    onOpenOverlayPermission: () -> Unit
 ) {
     var searchQuery by remember { mutableStateOf("") }
     var editingStartTime by remember { mutableStateOf(false) }
@@ -370,6 +384,19 @@ fun AppsScreen(
             }
         }
 
+        // 2B. Minimal Beat-Synced Screen Effects Card (No-Flash Mode + Top & Edge Styles)
+        item(key = "screen_effects_card") {
+            ScreenEffectsSelectorCard(
+                guards = guards,
+                canDrawOverlays = canDrawOverlays,
+                onSelectMode = { mode -> onUpdateGuards { it.copy(notifOutputMode = mode) } },
+                onSelectStyle = { style -> onUpdateGuards { it.copy(screenEffectStyle = style) } },
+                onSelectColor = { color -> onUpdateGuards { it.copy(screenEffectColor = color) } },
+                onPreviewEffect = onPreviewScreenEffect,
+                onGrantOverlay = onOpenOverlayPermission
+            )
+        }
+
         // 3. Installed Apps Header & Search
         item(key = "apps_header") {
             val activeInstalledCount = installedApps.count { it.packageName in enabledPackages }
@@ -627,6 +654,393 @@ private fun AppToggleCard(
 
             Spacer(modifier = Modifier.width(8.dp))
             NothingSwitch(checked = enabled, onCheckedChange = onToggle)
+        }
+    }
+}
+
+@Composable
+private fun ScreenEffectsSelectorCard(
+    guards: SmartGuardsConfig,
+    canDrawOverlays: Boolean,
+    onSelectMode: (NotifOutputMode) -> Unit,
+    onSelectStyle: (ScreenEffectStyle) -> Unit,
+    onSelectColor: (ScreenEffectColor) -> Unit,
+    onPreviewEffect: () -> Unit,
+    onGrantOverlay: () -> Unit
+) {
+    val usesScreen = guards.notifOutputMode != NotifOutputMode.FLASH_ONLY
+    val topStyles = ScreenEffectStyle.entries.filter { it.zoneLabel == "TOP" }
+    val edgeStyles = ScreenEffectStyle.entries.filter { it.zoneLabel == "EDGE" }
+
+    NothingCard(
+        borderColor = if (usesScreen) NothingColors.BorderStrong else NothingColors.Border
+    ) {
+        NothingSectionHeader(
+            title = "NOTIFICATION OUTPUT & SCREEN EFFECTS",
+            trailing = {
+                NothingBadge(
+                    text = guards.notifOutputMode.shortLabel,
+                    textColor = NothingColors.TextPrimary,
+                    borderColor = NothingColors.NothingRed,
+                    backgroundColor = NothingColors.NothingRedDim
+                )
+            }
+        )
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        // 3-Way Segmented Mode Selector: FLASH | SCREEN (No Flash) | BOTH
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            NotifOutputMode.entries.forEach { mode ->
+                val selected = guards.notifOutputMode == mode
+                Surface(
+                    onClick = { onSelectMode(mode) },
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (selected) NothingColors.NothingRedDim else NothingColors.Background,
+                    border = BorderStroke(
+                        1.dp,
+                        if (selected) NothingColors.NothingRed else NothingColors.Border
+                    )
+                ) {
+                    Column(
+                        modifier = Modifier.padding(vertical = 8.dp, horizontal = 6.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            text = mode.shortLabel,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 11.sp,
+                            letterSpacing = 1.sp,
+                            color = if (selected) NothingColors.TextPrimary else NothingColors.TextSecondary
+                        )
+                        Text(
+                            text = when (mode) {
+                                NotifOutputMode.FLASH_ONLY -> "LED only"
+                                NotifOutputMode.SCREEN_ONLY -> "No flash"
+                                NotifOutputMode.BOTH -> "Smart dual"
+                            },
+                            fontSize = 9.sp,
+                            color = NothingColors.TextMuted
+                        )
+                    }
+                }
+            }
+        }
+
+        if (usesScreen) {
+            Spacer(modifier = Modifier.height(10.dp))
+
+            if (!canDrawOverlays) {
+                Surface(
+                    onClick = onGrantOverlay,
+                    shape = RoundedCornerShape(10.dp),
+                    color = NothingColors.NothingRedDim,
+                    border = BorderStroke(1.dp, NothingColors.NothingRed),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "Grant 'Display over other apps' for screen effects",
+                            fontSize = 11.sp,
+                            color = NothingColors.TextPrimary,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "ALLOW",
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 10.sp,
+                            color = NothingColors.NothingRed
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+            }
+
+            // TOP EFFECTS ROW
+            Text(
+                text = "TOP EFFECTS (NOTCH / STATUS STRIP)",
+                fontFamily = FontFamily.Monospace,
+                fontWeight = FontWeight.Bold,
+                fontSize = 9.sp,
+                letterSpacing = 1.2.sp,
+                color = NothingColors.TextMuted
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                topStyles.forEach { style ->
+                    EffectStyleTile(
+                        style = style,
+                        color = guards.screenEffectColor,
+                        selected = guards.screenEffectStyle == style,
+                        modifier = Modifier.weight(1f),
+                        onClick = { onSelectStyle(style) }
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            // EDGE EFFECTS ROW
+            Text(
+                text = "EDGE EFFECTS (SCREEN BEZELS)",
+                fontFamily = FontFamily.Monospace,
+                fontWeight = FontWeight.Bold,
+                fontSize = 9.sp,
+                letterSpacing = 1.2.sp,
+                color = NothingColors.TextMuted
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                edgeStyles.forEach { style ->
+                    EffectStyleTile(
+                        style = style,
+                        color = guards.screenEffectColor,
+                        selected = guards.screenEffectStyle == style,
+                        modifier = Modifier.weight(1f),
+                        onClick = { onSelectStyle(style) }
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+            DotMatrixDivider()
+            Spacer(modifier = Modifier.height(10.dp))
+
+            // Color Selector + Preview Screen Effect (No Flash) Button
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    ScreenEffectColor.entries.forEach { c ->
+                        val active = guards.screenEffectColor == c
+                        Surface(
+                            onClick = { onSelectColor(c) },
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (active) NothingColors.CardElevated else NothingColors.Background,
+                            border = BorderStroke(
+                                1.dp,
+                                if (active) NothingColors.TextPrimary else NothingColors.Border
+                            )
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(9.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(c.primaryArgb))
+                                        .border(
+                                            1.dp,
+                                            if (c == ScreenEffectColor.RED_WHITE) Color(c.secondaryArgb) else Color.Transparent,
+                                            CircleShape
+                                        )
+                                )
+                                Spacer(modifier = Modifier.width(5.dp))
+                                Text(
+                                    text = c.label,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 9.sp,
+                                    color = if (active) NothingColors.TextPrimary else NothingColors.TextMuted
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Surface(
+                    onClick = onPreviewEffect,
+                    shape = RoundedCornerShape(10.dp),
+                    color = NothingColors.NothingRed
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.AutoAwesome,
+                            contentDescription = "Preview screen effect without flash",
+                            tint = NothingColors.TextPrimary,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = "PREVIEW",
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 10.sp,
+                            letterSpacing = 0.8.sp,
+                            color = NothingColors.TextPrimary
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EffectStyleTile(
+    style: ScreenEffectStyle,
+    color: ScreenEffectColor,
+    selected: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    val accent = Color(color.primaryArgb)
+    val accent2 = Color(color.secondaryArgb)
+
+    Surface(
+        onClick = onClick,
+        modifier = modifier,
+        shape = RoundedCornerShape(10.dp),
+        color = if (selected) NothingColors.CardElevated else NothingColors.Background,
+        border = BorderStroke(
+            1.dp,
+            if (selected) NothingColors.NothingRed else NothingColors.Border
+        )
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            // Minimalist miniature phone screen preview illustrating exact footprint
+            Canvas(modifier = Modifier.size(width = 34.dp, height = 52.dp)) {
+                val w = size.width
+                val h = size.height
+                drawRoundRect(
+                    color = NothingColors.Background,
+                    topLeft = Offset.Zero,
+                    size = Size(w, h),
+                    cornerRadius = CornerRadius(6.dp.toPx(), 6.dp.toPx())
+                )
+                drawRoundRect(
+                    color = NothingColors.BorderStrong,
+                    topLeft = Offset.Zero,
+                    size = Size(w, h),
+                    cornerRadius = CornerRadius(6.dp.toPx(), 6.dp.toPx()),
+                    style = Stroke(width = 1.dp.toPx())
+                )
+
+                val stroke = 2.dp.toPx()
+                when (style) {
+                    ScreenEffectStyle.CAMERA_HALO -> {
+                        drawArc(
+                            color = accent,
+                            startAngle = 15f,
+                            sweepAngle = 150f,
+                            useCenter = false,
+                            topLeft = Offset(w * 0.30f, 1.dp.toPx()),
+                            size = Size(w * 0.40f, 11.dp.toPx()),
+                            style = Stroke(width = stroke, cap = StrokeCap.Round)
+                        )
+                        drawCircle(accent2, radius = 1.3.dp.toPx(), center = Offset(w * 0.22f, 7.dp.toPx()))
+                        drawCircle(accent2, radius = 1.3.dp.toPx(), center = Offset(w * 0.78f, 7.dp.toPx()))
+                    }
+
+                    ScreenEffectStyle.TOP_DOT_BAR -> {
+                        for (i in 0 until 7) {
+                            val x = 5.dp.toPx() + i * ((w - 10.dp.toPx()) / 6f)
+                            drawCircle(
+                                color = if (i == 3) accent2 else accent,
+                                radius = if (i in 2..4) 1.5.dp.toPx() else 1.dp.toPx(),
+                                center = Offset(x, 5.dp.toPx())
+                            )
+                        }
+                    }
+
+                    ScreenEffectStyle.GLYPH_PILL -> {
+                        drawRoundRect(
+                            color = NothingColors.CardSurface,
+                            topLeft = Offset(w * 0.18f, 6.dp.toPx()),
+                            size = Size(w * 0.64f, 7.dp.toPx()),
+                            cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx())
+                        )
+                        drawRoundRect(
+                            color = accent,
+                            topLeft = Offset(w * 0.18f, 6.dp.toPx()),
+                            size = Size(w * 0.64f, 7.dp.toPx()),
+                            cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx()),
+                            style = Stroke(width = 0.9.dp.toPx())
+                        )
+                        for (i in 0 until 3) {
+                            val x = w * 0.32f + i * (w * 0.18f)
+                            drawCircle(accent, radius = 1.2.dp.toPx(), center = Offset(x, 9.5.dp.toPx()))
+                        }
+                    }
+
+                    ScreenEffectStyle.EDGE_LINE -> {
+                        drawLine(
+                            color = accent,
+                            start = Offset(1.5.dp.toPx(), h * 0.18f),
+                            end = Offset(1.5.dp.toPx(), h * 0.82f),
+                            strokeWidth = stroke,
+                            cap = StrokeCap.Round
+                        )
+                        drawLine(
+                            color = accent,
+                            start = Offset(w - 1.5.dp.toPx(), h * 0.18f),
+                            end = Offset(w - 1.5.dp.toPx(), h * 0.82f),
+                            strokeWidth = stroke,
+                            cap = StrokeCap.Round
+                        )
+                    }
+
+                    ScreenEffectStyle.CORNER_ARCS -> {
+                        val a = 12.dp.toPx()
+                        val pad = 2.dp.toPx()
+                        drawArc(accent, 185f, 80f, false, Offset(pad, pad), Size(a, a), style = Stroke(stroke, cap = StrokeCap.Round))
+                        drawArc(accent, 275f, 80f, false, Offset(w - pad - a, pad), Size(a, a), style = Stroke(stroke, cap = StrokeCap.Round))
+                        drawArc(accent, 5f, 80f, false, Offset(w - pad - a, h - pad - a), Size(a, a), style = Stroke(stroke, cap = StrokeCap.Round))
+                        drawArc(accent, 95f, 80f, false, Offset(pad, h - pad - a), Size(a, a), style = Stroke(stroke, cap = StrokeCap.Round))
+                    }
+
+                    ScreenEffectStyle.EDGE_DOTS -> {
+                        for (i in 0 until 6) {
+                            val y = h * 0.20f + i * (h * 0.60f / 5f)
+                            val r = if (i in 2..3) 1.5.dp.toPx() else 1.dp.toPx()
+                            drawCircle(accent, radius = r, center = Offset(3.dp.toPx(), y))
+                            drawCircle(accent, radius = r, center = Offset(w - 3.dp.toPx(), y))
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = style.shortLabel,
+                fontFamily = FontFamily.Monospace,
+                fontWeight = FontWeight.Bold,
+                fontSize = 8.5.sp,
+                letterSpacing = 0.5.sp,
+                color = if (selected) NothingColors.TextPrimary else NothingColors.TextSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }

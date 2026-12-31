@@ -108,6 +108,33 @@ class FlashSyncEngineTest {
     }
 
     @Test
+    fun timelineNormalizerV2_separatesConsecutiveBeatsAt20msWhileRespecting45msFloor() {
+        // 80 windows of 20ms (1.6 seconds) with a continuous 0.35 synth bed and 3 sharp percussive hits
+        val energy = FloatArray(80) { i ->
+            when (i) {
+                in 5..8 -> 0.92f
+                in 24..27 -> 0.95f
+                in 46..49 -> 0.96f
+                in 3..65 -> 0.32f
+                else -> 0.02f
+            }
+        }
+
+        val segments = TimelineNormalizer.buildSegmentsFromRmsWindows(
+            rmsValues = energy,
+            windowMs = TimelineNormalizer.RMS_WINDOW_MS,
+            sensitivity = Sensitivity.MEDIUM,
+            minIntervalMs = TimelineNormalizer.MIN_SWITCH_INTERVAL_MS
+        )
+
+        val onCount = segments.count { it.on }
+        assertTrue("Expected at least 3 articulated ON pulses over continuous pad, got $onCount ($segments)", onCount >= 3)
+        segments.forEach { seg ->
+            assertTrue("Expected >= 45ms hardware floor, got $seg", seg.durationMs >= 45L)
+        }
+    }
+
+    @Test
     fun enforceMinSwitchInterval_eliminatesSub45msGlitches() {
         val glitchy = listOf(
             FlashSegment(true, 15L),

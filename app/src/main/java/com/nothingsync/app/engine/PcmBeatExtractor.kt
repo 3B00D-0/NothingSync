@@ -65,8 +65,10 @@ class PcmBeatExtractor(private val context: Context) {
             val windowMs = TimelineNormalizer.RMS_WINDOW_MS
             var framesPerWindow = ((sampleRate * windowMs) / 1000L).toInt().coerceAtLeast(1)
 
-            val rmsList = ArrayList<Float>(1024)
+            val rmsList = ArrayList<Float>(2048)
             var sumSq = 0.0
+            var hfSumSq = 0.0
+            var prevMono = 0.0
             var framesInCurrentWindow = 0
             var channelAccum = 0.0
             var channelIdx = 0
@@ -138,15 +140,22 @@ class PcmBeatExtractor(private val context: Context) {
                                 channelIdx++
                                 if (channelIdx >= channelCount) {
                                     val mono = channelAccum / channelCount
+                                    val diff = mono - prevMono
+                                    prevMono = mono
                                     sumSq += mono * mono
+                                    hfSumSq += diff * diff
                                     framesInCurrentWindow++
                                     channelAccum = 0.0
                                     channelIdx = 0
 
                                     if (framesInCurrentWindow >= framesPerWindow) {
                                         val rms = sqrt(sumSq / framesInCurrentWindow).toFloat()
-                                        rmsList.add(rms)
+                                        val hfRms = sqrt(hfSumSq / framesInCurrentWindow).toFloat()
+                                        // Blend wideband RMS (58%) with high-frequency transient energy (42%)
+                                        // so crisp Nothing electronic clicks & synth plucks stand out cleanly over bass pads
+                                        rmsList.add(rms * 0.58f + hfRms * 0.42f)
                                         sumSq = 0.0
+                                        hfSumSq = 0.0
                                         framesInCurrentWindow = 0
                                         if (rmsList.size >= maxWindows) break
                                     }
@@ -163,7 +172,9 @@ class PcmBeatExtractor(private val context: Context) {
 
             // Flush partial trailing window if significant
             if (framesInCurrentWindow > framesPerWindow / 4 && rmsList.size < maxWindows) {
-                rmsList.add(sqrt(sumSq / framesInCurrentWindow).toFloat())
+                val rms = sqrt(sumSq / framesInCurrentWindow).toFloat()
+                val hfRms = sqrt(hfSumSq / framesInCurrentWindow).toFloat()
+                rmsList.add(rms * 0.58f + hfRms * 0.42f)
             }
 
             if (rmsList.isEmpty()) return emptyList()

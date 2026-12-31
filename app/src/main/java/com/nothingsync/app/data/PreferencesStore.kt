@@ -33,6 +33,9 @@ class PreferencesStore(context: Context) {
     private val _oppoAutoLaunchConfirmed = MutableStateFlow(isOppoAutoLaunchConfirmed())
     val oppoAutoLaunchConfirmed: StateFlow<Boolean> = _oppoAutoLaunchConfirmed.asStateFlow()
 
+    private val _excludeFromRecents = MutableStateFlow(isExcludeFromRecentsEnabled())
+    val excludeFromRecents: StateFlow<Boolean> = _excludeFromRecents.asStateFlow()
+
     private val _syncOffsetMs = MutableStateFlow(getSyncOffsetMs())
     val syncOffsetMs: StateFlow<Int> = _syncOffsetMs.asStateFlow()
 
@@ -70,9 +73,26 @@ class PreferencesStore(context: Context) {
         _syncOffsetMs.value = clamped
     }
 
+    fun isExcludeFromRecentsEnabled(): Boolean =
+        prefs.getBoolean(KEY_EXCLUDE_FROM_RECENTS, true)
+
+    fun setExcludeFromRecentsEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_EXCLUDE_FROM_RECENTS, enabled).apply()
+        _excludeFromRecents.value = enabled
+    }
+
     fun getSmartGuards(): SmartGuardsConfig = SmartGuardsConfig(
         callSyncEnabled = prefs.getBoolean(KEY_CALL_SYNC_ENABLED, true),
         notifSyncEnabled = prefs.getBoolean(KEY_NOTIF_SYNC_ENABLED, true),
+        notifOutputMode = NotifOutputMode.fromNameOrDefault(
+            prefs.getString(KEY_NOTIF_OUTPUT_MODE, NotifOutputMode.FLASH_ONLY.name)
+        ),
+        screenEffectStyle = ScreenEffectStyle.fromNameOrDefault(
+            prefs.getString(KEY_SCREEN_EFFECT_STYLE, ScreenEffectStyle.CAMERA_HALO.name)
+        ),
+        screenEffectColor = ScreenEffectColor.fromNameOrDefault(
+            prefs.getString(KEY_SCREEN_EFFECT_COLOR, ScreenEffectColor.NOTHING_RED.name)
+        ),
         pocketModeEnabled = prefs.getBoolean(KEY_POCKET_MODE_ENABLED, true),
         screenOffOnlyNotifications = prefs.getBoolean(KEY_SCREEN_OFF_ONLY_NOTIF, true),
         quietHoursEnabled = prefs.getBoolean(KEY_QUIET_HOURS_ENABLED, false),
@@ -85,6 +105,9 @@ class PreferencesStore(context: Context) {
         prefs.edit()
             .putBoolean(KEY_CALL_SYNC_ENABLED, next.callSyncEnabled)
             .putBoolean(KEY_NOTIF_SYNC_ENABLED, next.notifSyncEnabled)
+            .putString(KEY_NOTIF_OUTPUT_MODE, next.notifOutputMode.name)
+            .putString(KEY_SCREEN_EFFECT_STYLE, next.screenEffectStyle.name)
+            .putString(KEY_SCREEN_EFFECT_COLOR, next.screenEffectColor.name)
             .putBoolean(KEY_POCKET_MODE_ENABLED, next.pocketModeEnabled)
             .putBoolean(KEY_SCREEN_OFF_ONLY_NOTIF, next.screenOffOnlyNotifications)
             .putBoolean(KEY_QUIET_HOURS_ENABLED, next.quietHoursEnabled)
@@ -125,9 +148,13 @@ class PreferencesStore(context: Context) {
         private const val KEY_CALL_TONE_ID = "selected_call_tone_id"
         private const val KEY_NOTIF_TONE_ID = "selected_notif_tone_id"
         private const val KEY_SENSITIVITY = "sync_sensitivity"
-        private const val KEY_SYNC_OFFSET_MS = "flash_sync_offset_ms"
+        private const val KEY_SYNC_OFFSET_MS = "real_call_sync_delay_ms"
+        private const val KEY_EXCLUDE_FROM_RECENTS = "exclude_from_recents"
         private const val KEY_CALL_SYNC_ENABLED = "call_sync_enabled"
         private const val KEY_NOTIF_SYNC_ENABLED = "notif_sync_enabled"
+        private const val KEY_NOTIF_OUTPUT_MODE = "notif_output_mode"
+        private const val KEY_SCREEN_EFFECT_STYLE = "screen_effect_style"
+        private const val KEY_SCREEN_EFFECT_COLOR = "screen_effect_color"
         private const val KEY_POCKET_MODE_ENABLED = "pocket_mode_enabled"
         private const val KEY_SCREEN_OFF_ONLY_NOTIF = "screen_off_only_notif"
         private const val KEY_QUIET_HOURS_ENABLED = "quiet_hours_enabled"
@@ -136,10 +163,10 @@ class PreferencesStore(context: Context) {
         private const val KEY_ENABLED_NOTIF_PACKAGES = "enabled_notif_packages"
         private const val KEY_OPPO_AUTOLAUNCH_CONFIRMED = "oppo_autolaunch_confirmed"
 
-        /** Default +180ms compensates for Oppo F11 MediaTek AudioFlinger speaker output latency. */
-        const val DEFAULT_SYNC_OFFSET_MS = 180
-        const val MIN_SYNC_OFFSET_MS = -250
-        const val MAX_SYNC_OFFSET_MS = 450
+        /** Default 300ms compensates for ColorOS Telecom ringtone audio routing delay on real incoming calls. */
+        const val DEFAULT_SYNC_OFFSET_MS = 300
+        const val MIN_SYNC_OFFSET_MS = 0
+        const val MAX_SYNC_OFFSET_MS = 1200
 
         const val DEFAULT_CALL_TONE_ID = "asset:ringtones/calls/01_crossing.ogg"
         const val DEFAULT_NOTIF_TONE_ID = "asset:ringtones/notifications/01_oi!.ogg"

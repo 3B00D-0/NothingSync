@@ -64,8 +64,12 @@ class TorchSyncService : Service() {
             }
 
             ACTION_START_CALL_SYNC -> {
+                val ringReceivedElapsed = intent.getLongExtra(
+                    EXTRA_RING_RECEIVED_ELAPSED,
+                    SystemClock.elapsedRealtime()
+                )
                 startForeground(NOTIFICATION_ID, buildNotification("Incoming call • Glyph flash active"))
-                startCallFlashLoop()
+                startCallFlashLoop(ringReceivedElapsed)
                 return START_NOT_STICKY
             }
 
@@ -88,7 +92,7 @@ class TorchSyncService : Service() {
         }
     }
 
-    private fun startCallFlashLoop() {
+    private fun startCallFlashLoop(ringReceivedElapsed: Long) {
         val generation = runGeneration.incrementAndGet()
         activeFlashJob?.cancel()
         isCallSyncRunning.set(true)
@@ -106,7 +110,7 @@ class TorchSyncService : Service() {
                 if (SmartGuardChecker.isDeviceTooHotForFlash(this@TorchSyncService)) {
                     return@launch
                 }
-                if (guards.pocketModeEnabled && SmartGuardChecker.isPhoneInPocket(this@TorchSyncService)) {
+                if (guards.pocketModeEnabled && SmartGuardChecker.isPhoneInPocket(this@TorchSyncService, timeoutMs = 100L)) {
                     return@launch
                 }
 
@@ -114,10 +118,13 @@ class TorchSyncService : Service() {
                 val sensitivity = app.preferencesStore.getSensitivity()
                 val segments = resolveSegmentsFast(app, toneId, sensitivity)
 
-                // Compensate for Oppo F11 ringer startup / AudioFlinger speaker latency
-                val syncOffsetMs = app.preferencesStore.getSyncOffsetMs()
-                if (syncOffsetMs > 0) {
-                    delay(syncOffsetMs.toLong())
+                // Deterministic real-call sync: subtract service startup & proximity check latency
+                // so flash fires at the exact calibrated millisecond after PHONE_STATE_RINGING.
+                val targetStartDelayMs = app.preferencesStore.getSyncOffsetMs().toLong()
+                val alreadyElapsed = SystemClock.elapsedRealtime() - ringReceivedElapsed
+                val remainingDelay = targetStartDelayMs - alreadyElapsed
+                if (remainingDelay > 0L) {
+                    delay(remainingDelay)
                 }
 
                 val serviceStartMs = SystemClock.elapsedRealtime()
@@ -160,29 +167,58 @@ class TorchSyncService : Service() {
 
         val app = NothingSyncApp.from(this)
         val torch = app.torchController
+        val overlay = app.screenOverlayController
 
         activeFlashJob = serviceScope.launch {
             acquireBoundedWakeLock(MAX_NOTIF_DURATION_MS + 3_000L)
+            var overlayActive = false
+            var useTorch = false
             try {
                 val guards = app.preferencesStore.getSmartGuards()
+                val screenOn = SmartGuardChecker.isScreenOn(this@TorchSyncService)
+
                 if (!bypassGuards) {
                     if (!guards.notifSyncEnabled) return@launch
                     if (SmartGuardChecker.isInQuietHours(guards)) return@launch
-                    if (SmartGuardChecker.isDeviceTooHotForFlash(this@TorchSyncService)) return@launch
-                    if (guards.screenOffOnlyNotifications && SmartGuardChecker.isScreenOn(this@TorchSyncService)) {
-                        return@launch
-                    }
-                    if (guards.pocketModeEnabled && SmartGuardChecker.isPhoneInPocket(this@TorchSyncService)) {
-                        return@launch
-                    }
                 }
+
+                val allowFlashForMode = guards.notifOutputMode != com.nothingsync.app.data.NotifOutputMode.SCREEN_ONLY
+                val allowScreenForMode = guards.notifOutputMode != com.nothingsync.app.data.NotifOutputMode.FLASH_ONLY
+
+                val inPocket = !bypassGuards &&
+                    guards.pocketModeEnabled &&
+                    SmartGuardChecker.isPhoneInPocket(this@TorchSyncService)
+                if (inPocket) return@launch
+
+                useTorch = allowFlashForMode && (
+                    bypassGuards || (
+                        !(guards.screenOffOnlyNotifications && screenOn) &&
+                            !SmartGuardChecker.isDeviceTooHotForFlash(this@TorchSyncService)
+                        )
+                    )
+
+                var displayAwake = screenOn
+                if (!bypassGuards && !useTorch && allowScreenForMode && overlay.canDrawOverlay() && !displayAwake) {
+                    // ColorOS "Wake screen on notification" often powers the panel on ~80-150ms after onNotificationPosted
+                    delay(180L)
+                    displayAwake = SmartGuardChecker.isScreenOn(this@TorchSyncService)
+                }
+
+                val useScreen = allowScreenForMode && overlay.canDrawOverlay() && (bypassGuards || displayAwake)
+
+                if (!useTorch && !useScreen) return@launch
 
                 val toneId = app.preferencesStore.getSelectedNotifToneId()
                 val sensitivity = app.preferencesStore.getSensitivity()
                 val segments = resolveSegmentsFast(app, toneId, sensitivity)
 
+                if (useScreen) {
+                    overlayActive = overlay.show(guards.screenEffectStyle, guards.screenEffectColor)
+                }
+
                 runTimelinePass(
-                    torch = torch,
+                    torch = if (useTorch) torch else null,
+                    overlay = if (overlayActive) overlay else null,
                     segments = segments,
                     maxPassDurationMs = MAX_NOTIF_DURATION_MS,
                     shouldContinue = {
@@ -190,8 +226,13 @@ class TorchSyncService : Service() {
                     }
                 )
             } finally {
-                // CRITICAL: Guarantee torch ALWAYS turns off when notification flash completes or aborts
-                torch.forceOff()
+                // CRITICAL: Guarantee torch turns OFF and overlay is ALWAYS removed cleanly
+                if (useTorch) {
+                    torch.forceOff()
+                }
+                if (overlayActive) {
+                    overlay.hide()
+                }
                 releaseWakeLock()
                 if (generation == runGeneration.get() && !isCallSyncRunning.get()) {
                     stopSelfSafely()
@@ -217,7 +258,8 @@ class TorchSyncService : Service() {
     }
 
     private suspend fun runTimelinePass(
-        torch: com.nothingsync.app.engine.TorchController,
+        torch: com.nothingsync.app.engine.TorchController?,
+        overlay: com.nothingsync.app.engine.ScreenBeatOverlayController? = null,
         segments: List<FlashSegment>,
         maxPassDurationMs: Long,
         shouldContinue: () -> Boolean
@@ -231,26 +273,30 @@ class TorchSyncService : Service() {
             cumulativeMs += segment.durationMs
             val targetElapsed = passStart + minOf(cumulativeMs, maxPassDurationMs)
 
-            if (segment.on && segment.durationMs > MAX_CONTINUOUS_ON_MS) {
+            if (torch != null && segment.on && segment.durationMs > MAX_CONTINUOUS_ON_MS) {
                 // Duty-cycle thermal breather: never let an unusually long ON block stay lit continuously
                 var segmentOnStart = SystemClock.elapsedRealtime()
                 torch.setTorch(true)
+                overlay?.setBeat(true)
                 while (shouldContinue()) {
                     val now = SystemClock.elapsedRealtime()
                     val remaining = targetElapsed - now
                     if (remaining <= 0L) break
                     if (now - segmentOnStart >= MAX_CONTINUOUS_ON_MS && remaining > 90L) {
                         torch.setTorch(false)
+                        overlay?.setBeat(false)
                         delay(60L)
                         if (!shouldContinue()) break
                         torch.setTorch(true)
+                        overlay?.setBeat(true)
                         segmentOnStart = SystemClock.elapsedRealtime()
                     } else {
                         delay(minOf(remaining, 35L))
                     }
                 }
             } else {
-                torch.setTorch(segment.on)
+                torch?.setTorch(segment.on)
+                overlay?.setBeat(segment.on)
                 while (shouldContinue()) {
                     val remaining = targetElapsed - SystemClock.elapsedRealtime()
                     if (remaining <= 0L) break
@@ -281,7 +327,9 @@ class TorchSyncService : Service() {
         activeFlashJob?.cancel()
         activeFlashJob = null
         try {
-            NothingSyncApp.from(this).torchController.forceOff()
+            val app = NothingSyncApp.from(this)
+            app.torchController.forceOff()
+            app.screenOverlayController.hide()
         } finally {
             releaseWakeLock()
             stopSelfSafely()
@@ -363,7 +411,9 @@ class TorchSyncService : Service() {
         activeFlashJob?.cancel()
         activeFlashJob = null
         try {
-            NothingSyncApp.from(this).torchController.forceOff()
+            val app = NothingSyncApp.from(this)
+            app.torchController.forceOff()
+            app.screenOverlayController.hide()
         } finally {
             releaseWakeLock()
             serviceScope.cancel()
@@ -383,6 +433,7 @@ class TorchSyncService : Service() {
 
         private const val EXTRA_BYPASS_GUARDS = "extra_bypass_guards"
         private const val EXTRA_SOURCE_LABEL = "extra_source_label"
+        private const val EXTRA_RING_RECEIVED_ELAPSED = "extra_ring_received_elapsed"
 
         private const val MAX_CALL_DURATION_MS = 60_000L
         private const val MAX_NOTIF_DURATION_MS = 5_000L
@@ -414,10 +465,13 @@ class TorchSyncService : Service() {
             }
         }
 
-        fun createCallSyncIntent(context: Context): Intent =
-            Intent(context, TorchSyncService::class.java).apply {
-                action = ACTION_START_CALL_SYNC
-            }
+        fun createCallSyncIntent(
+            context: Context,
+            ringReceivedElapsed: Long = SystemClock.elapsedRealtime()
+        ): Intent = Intent(context, TorchSyncService::class.java).apply {
+            action = ACTION_START_CALL_SYNC
+            putExtra(EXTRA_RING_RECEIVED_ELAPSED, ringReceivedElapsed)
+        }
 
         fun createNotifSyncIntent(
             context: Context,
